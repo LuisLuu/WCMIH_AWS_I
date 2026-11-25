@@ -5,8 +5,8 @@ import streamRouter from './src/api/routes/stream.js';
 import cors from 'cors';
 import verifyToken from './src/api/middlewares/auth.js';
 import dotenv from 'dotenv';
-import wcm30Router from './src/api/routes/wcm30.js';
-import keyRingRouter from './src/api/routes/keyRing.js';
+import telemetryRouter from "./src/api/routes/telemetry.js";
+import keyRingRouter from "./src/api/routes/keyRing.js";
 import vaultRouter from './src/api/routes/vault.js';
 dotenv.config();
 
@@ -40,7 +40,8 @@ app.use(cors({
 app.use(express.json({ limit: '100kb' }));
 
 // WCM-30: authenticated local mock execution
-app.use('/api/wcm30', verifyToken, wcm30Router);
+app.use("/api/wcm30", verifyToken, telemetryRouter);
+app.use("/api/telemetry", verifyToken, telemetryRouter);
 
 // WCM-43: Auth & 1-Click Demo Login API
 app.use('/api/auth', authRouter);
