@@ -1,33 +1,60 @@
 import express from 'express';
+import path from 'node:path';
 import multer from 'multer';
 import { pool } from '../../config/db.js';
 import { ingestDocument } from '../../db/vector/ingestionPipeline.js';
 
 const router = express.Router();
 
-// Configure multer storage in memory
+const ALLOWED_MIME_BY_EXT = {
+  '.pdf': ['application/pdf'],
+  '.txt': ['text/plain'],
+  '.md': ['text/markdown', 'text/plain', 'text/x-markdown'],
+};
+
+function validateFileBuffer(file) {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const buf = file.buffer;
+
+  if (!buf || buf.length === 0) {
+    return 'INVALID_FILE_TYPE: Uploaded file is empty.';
+  }
+
+  if (ext === '.pdf') {
+    const header = buf.subarray(0, 5).toString('ascii');
+    if (header !== '%PDF-') {
+      return 'INVALID_FILE_TYPE: File does not have a valid PDF signature.';
+    }
+  } else if (ext === '.txt' || ext === '.md') {
+    if (buf.includes(0x00)) {
+      return 'INVALID_FILE_TYPE: Binary content is not allowed in text/markdown uploads.';
+    }
+  }
+
+  return null;
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 10 * 1024 * 1024 // 10MB limit
+    fileSize: 10 * 1024 * 1024, // 10MB limit
   },
   fileFilter: (req, file, cb) => {
-    const allowedExtensions = ['.txt', '.md', '.pdf'];
-    const originalName = file.originalname.toLowerCase();
-    const hasAllowedExt = allowedExtensions.some(ext => originalName.endsWith(ext));
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const allowedMimes = ALLOWED_MIME_BY_EXT[ext];
 
-    if (hasAllowedExt || file.mimetype === 'application/pdf' || file.mimetype.startsWith('text/')) {
-      cb(null, true);
-    } else {
-      cb(new Error('INVALID_FILE_TYPE: Only .txt, .md, or .pdf files are supported.'));
+    if (!allowedMimes || !allowedMimes.includes(file.mimetype)) {
+      return cb(
+        new Error('INVALID_FILE_TYPE: Only valid .txt, .md, or .pdf files are supported.')
+      );
     }
-  }
+
+    return cb(null, true);
+  },
 });
 
 /**
  * POST /api/vault/upload
- * Accepts multipart/form-data upload with field 'file'
- * Optional body fields: source_type, session_id
  */
 router.post('/upload', (req, res, next) => {
   upload.single('file')(req, res, (err) => {
@@ -43,6 +70,11 @@ router.post('/upload', (req, res, next) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded. Expected multipart field "file".' });
+    }
+
+    const bufferError = validateFileBuffer(req.file);
+    if (bufferError) {
+      return res.status(400).json({ error: bufferError });
     }
 
     const userId = req.user?.sub;
@@ -61,8 +93,8 @@ router.post('/upload', (req, res, next) => {
       sessionId,
       mimetype: req.file.mimetype,
       metadata: {
-        fileSize: req.file.size
-      }
+        fileSize: req.file.size,
+      },
     });
 
     return res.status(201).json({
@@ -71,8 +103,8 @@ router.post('/upload', (req, res, next) => {
         id: result.documentId,
         fileName: result.fileName,
         totalChunks: result.totalChunks,
-        sourceType
-      }
+        sourceType,
+      },
     });
   } catch (error) {
     if (error.message?.startsWith('INVALID_FILE_TYPE')) {
@@ -84,7 +116,6 @@ router.post('/upload', (req, res, next) => {
 
 /**
  * GET /api/vault/documents
- * List all unique documents or chunks owned by user
  */
 router.get('/documents', async (req, res, next) => {
   try {
@@ -97,7 +128,7 @@ router.get('/documents', async (req, res, next) => {
       `SELECT 
          file_name,
          source_type,
-         MIN(id) AS id,
+         (ARRAY_AGG(id ORDER BY created_at ASC))[1] AS id,
          COUNT(*)::int AS chunk_count,
          MIN(created_at) AS created_at
        FROM document_memories
@@ -109,7 +140,7 @@ router.get('/documents', async (req, res, next) => {
 
     return res.json({
       total: rows.length,
-      documents: rows
+      documents: rows,
     });
   } catch (error) {
     return next(error);
@@ -118,7 +149,6 @@ router.get('/documents', async (req, res, next) => {
 
 /**
  * DELETE /api/vault/documents/:id
- * Delete document chunks by file_name or id owned by the user
  */
 router.delete('/documents/:id', async (req, res, next) => {
   try {
@@ -128,13 +158,10 @@ router.delete('/documents/:id', async (req, res, next) => {
     }
 
     const { id } = req.params;
-
-    // Check if :id is a UUID matching an id, or match by file_name
     let deleteResult;
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
     if (isUuid) {
-      // Find the file_name associated with this chunk id
       const targetQuery = await pool.query(
         `SELECT file_name FROM document_memories WHERE id = $1 AND user_id = $2 LIMIT 1;`,
         [id, userId]
@@ -153,7 +180,6 @@ router.delete('/documents/:id', async (req, res, next) => {
         );
       }
     } else {
-      // Match directly by fileName
       deleteResult = await pool.query(
         `DELETE FROM document_memories WHERE file_name = $1 AND user_id = $2;`,
         [id, userId]
@@ -166,7 +192,7 @@ router.delete('/documents/:id', async (req, res, next) => {
 
     return res.json({
       message: 'Document deleted successfully',
-      deletedChunks: deleteResult.rowCount
+      deletedChunks: deleteResult.rowCount,
     });
   } catch (error) {
     return next(error);

@@ -1,4 +1,3 @@
-
 import express from "express";
 import { Command } from "@langchain/langgraph";
 import { pool } from "../../config/db.js";
@@ -29,7 +28,6 @@ router.post("/:actionId/decide", async (req, res) => {
     });
   }
 
-  // Validate UUID before querying PostgreSQL.
   const uuidRegex =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,15 +43,14 @@ router.post("/:actionId/decide", async (req, res) => {
     client = await pool.connect();
     await client.query("BEGIN");
 
-    // Lock this action to prevent concurrent approvals.
     const { rows } = await client.query(
       `SELECT pa.id, pa.session_id, pa.status, pa.expires_at
-      FROM pending_actions pa
-      JOIN sessions s ON s.id = pa.session_id
-      WHERE pa.id = $1
-        AND pa.user_id = $2
+       FROM pending_actions pa
+       JOIN sessions s ON s.id = pa.session_id
+       WHERE pa.id = $1
+         AND pa.user_id = $2
          AND s.user_id = $2
-        FOR UPDATE OF pa`,
+       FOR UPDATE OF pa`,
       [actionId, userId]
     );
 
@@ -72,13 +69,13 @@ router.post("/:actionId/decide", async (req, res) => {
         error: "Action already resolved"
       });
     }
-    if (new Date(action.expires_at).getTime() <= Date.now()) {
-  await client.query("ROLLBACK");
 
-  return res.status(409).json({
-    error: "Action expired"
-  });
-}
+    if (new Date(action.expires_at).getTime() <= Date.now()) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "Action expired"
+      });
+    }
 
     const graph = await getGraph();
 
@@ -90,9 +87,8 @@ router.post("/:actionId/decide", async (req, res) => {
 
     const snapshot = await graph.getState(config);
 
-    // Only resume an actual interrupted approval gate.
     const awaitingApproval = snapshot.tasks?.some(
-      task =>
+      (task) =>
         task.name === "human_approval_node" &&
         (task.interrupts?.length ?? 0) > 0
     );
@@ -104,7 +100,6 @@ router.post("/:actionId/decide", async (req, res) => {
       });
     }
 
-    // Resume the actual LangGraph execution.
     const result = await graph.invoke(
       new Command({
         resume: { decision }
@@ -134,9 +129,11 @@ router.post("/:actionId/decide", async (req, res) => {
     return res.json({
       status: result.status,
       threadId: String(action.session_id),
-      decision
+      decision,
+      specialist: result.specialist ?? null,
+      targetModel: result.targetModel ?? null,
+      output: result.output ?? null
     });
-
   } catch (error) {
     if (client) {
       await client.query("ROLLBACK").catch(() => {});

@@ -1,4 +1,3 @@
-
 import { setTimeout as sleep } from "node:timers/promises";
 
 export function formatSSE(event, data) {
@@ -93,7 +92,8 @@ export async function runGraphStream({
   prompt,
   threadId,
   signal,
-  send
+  send,
+  onApprovalRequired
 }) {
   if (!graph || typeof graph.streamEvents !== "function") {
     throw new Error("LANGGRAPH_NOT_AVAILABLE");
@@ -122,6 +122,8 @@ export async function runGraphStream({
       }
     );
 
+    let emittedToken = false;
+
     for await (const event of events) {
       signal?.throwIfAborted();
 
@@ -129,6 +131,7 @@ export async function runGraphStream({
         const content = event.data?.chunk?.content;
 
         if (typeof content === "string" && content) {
+          emittedToken = true;
           await send("token", {
             content
           });
@@ -150,32 +153,65 @@ export async function runGraphStream({
 
     signal?.throwIfAborted();
 
-    signal?.throwIfAborted();
+    const state = await graph.getState({
+      configurable: {
+        thread_id: threadId
+      }
+    });
 
-const state = await graph.getState({
-  configurable: {
-    thread_id: threadId
-  }
-});
+    const awaitingApproval = Boolean(state?.next?.length);
 
-const awaitingApproval = Boolean(state.next?.length);
+    const status = awaitingApproval
+      ? "awaiting_approval"
+      : "completed";
 
-const status = awaitingApproval
-  ? "awaiting_approval"
-  : "completed";
+    const finalOutput = state?.values?.output;
+    if (
+      !awaitingApproval &&
+      !emittedToken &&
+      typeof finalOutput === "string" &&
+      finalOutput
+    ) {
+      await send("token", {
+        agent: state?.values?.specialist || "specialist",
+        content: finalOutput
+      });
+    }
 
-if (awaitingApproval) {
-  await send("approval_required", {
-    threadId,
-    status
-  });
-}
+    if (awaitingApproval) {
+      let approvalPayload = {
+        threadId,
+        status
+      };
 
-await send("done", {
-  status
-});
+      if (typeof onApprovalRequired === "function") {
+        const extra = await onApprovalRequired({
+          threadId,
+          prompt: prompt.trim(),
+          specialist: state?.values?.specialist || "general",
+          targetModel: state?.values?.targetModel || "premium",
+          steps: Array.isArray(state?.values?.steps)
+            ? state.values.steps
+            : [],
+          stateValues: state?.values || {}
+        });
 
-return { status };
+        if (extra && typeof extra === "object") {
+          approvalPayload = {
+            ...approvalPayload,
+            ...extra
+          };
+        }
+      }
+
+      await send("approval_required", approvalPayload);
+    }
+
+    await send("done", {
+      status
+    });
+
+    return { status };
   } catch (error) {
     if (signal?.aborted || error.name === "AbortError") {
       return { status: "cancelled" };
