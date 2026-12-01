@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { pool } from '../../config/db.js';
-import verifyToken from '../middlewares/auth.js';
+import verifyToken, { AUTH_COOKIE_NAME } from '../middlewares/auth.js';
 
 const router = express.Router();
 
@@ -12,6 +12,35 @@ const JWT_OPTIONS = {
   audience: 'project-v-api',
   expiresIn: '24h',
 };
+
+function getAuthCookieOptions() {
+  const isProd = process.env.NODE_ENV === 'production';
+  const sameSite = process.env.COOKIE_SAMESITE || 'lax';
+  const secure = process.env.COOKIE_SECURE
+    ? process.env.COOKIE_SECURE === 'true'
+    : isProd || sameSite === 'none';
+
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    path: '/',
+    maxAge: 24 * 60 * 60 * 1000,
+  };
+}
+
+function issueAuthSession(res, user, statusCode = 200) {
+  const token = signUserToken(user);
+  res.cookie(AUTH_COOKIE_NAME, token, getAuthCookieOptions());
+
+  const includeBodyToken =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.ALLOW_BEARER_TOKEN_RESPONSE === 'true';
+
+  return res.status(statusCode).json(
+    includeBodyToken ? { token, user } : { user }
+  );
+}
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -75,9 +104,7 @@ router.post('/register', async (req, res) => {
     );
 
     const user = sanitizeUser(result.rows[0]);
-    const token = signUserToken(user);
-
-    return res.status(201).json({ token, user });
+    return issueAuthSession(res, user, 201);
   } catch (err) {
     console.error('[auth/register] Error:', err);
     return res.status(500).json({ error: 'Failed to register user' });
@@ -107,13 +134,18 @@ router.post('/login', async (req, res) => {
     }
 
     const user = sanitizeUser(row);
-    const token = signUserToken(user);
-
-    return res.json({ token, user });
+    return issueAuthSession(res, user, 200);
   } catch (err) {
     console.error('[auth/login] Error:', err);
     return res.status(500).json({ error: 'Failed to authenticate user' });
   }
+});
+
+// POST /api/auth/logout
+router.post('/logout', (req, res) => {
+  const { maxAge, ...clearOpts } = getAuthCookieOptions();
+  res.clearCookie(AUTH_COOKIE_NAME, clearOpts);
+  return res.json({ message: 'Logged out' });
 });
 
 // GET /api/auth/me
@@ -178,9 +210,7 @@ router.post('/demo-token', async (req, res) => {
     );
 
     const user = sanitizeUser(result.rows[0]);
-    const token = signUserToken(user);
-
-    return res.json({ token, user });
+    return issueAuthSession(res, user, 200);
   } catch (err) {
     console.error('[auth/demo-token] Error:', err);
     return res.status(500).json({ error: 'Failed to issue demo token' });

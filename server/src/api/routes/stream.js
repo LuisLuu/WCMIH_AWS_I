@@ -3,18 +3,86 @@ import {
   isAbortError
 } from "../../streaming/streamErrorFormatter.js";
 import { getGraphRuntime } from "../../agents/graphRuntime.js";
-import { runGraphStream } from "../../streaming/streamService.js";
-import express from "express";
-import { randomUUID } from "node:crypto";
 import {
+  runGraphStream,
   runMockStream,
   sendSSE
 } from "../../streaming/streamService.js";
+import { pool } from "../../config/db.js";
+import express from "express";
+import { randomUUID } from "node:crypto";
 
 const router = express.Router();
 
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
+
+async function createPendingActionRecord({
+  userId,
+  threadId,
+  prompt,
+  specialist,
+  targetModel,
+  steps,
+  stateValues
+}) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    await client.query(
+      `INSERT INTO sessions (id, user_id, title, workspace_type)
+       VALUES ($1, $2, $3, 'CHAT')
+       ON CONFLICT (id) DO NOTHING`,
+      [threadId, userId, prompt.slice(0, 120)]
+    );
+
+    const { rows } = await client.query(
+      `INSERT INTO pending_actions (
+         user_id,
+         session_id,
+         action_type,
+         target_agent,
+         status,
+         action_payload,
+         supervisor_state,
+         estimated_tokens
+       )
+       VALUES ($1, $2, $3, $4, 'PENDING', $5::jsonb, $6::jsonb, $7)
+       RETURNING id, session_id, expires_at`,
+      [
+        userId,
+        threadId,
+        "ESCALATED_EXECUTION",
+        specialist || "general",
+        JSON.stringify({ prompt, targetModel, steps }),
+        JSON.stringify(stateValues || {}),
+        500
+      ]
+    );
+
+    await client.query("COMMIT");
+
+    return {
+      actionId: rows[0].id,
+      sessionId: rows[0].session_id,
+      expiresAt: rows[0].expires_at,
+      specialist,
+      targetModel,
+      steps
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("[stream/hitl] Failed to persist pending action:", err.message);
+    return {
+      specialist,
+      targetModel,
+      steps
+    };
+  } finally {
+    client.release();
+  }
+}
 
 router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
@@ -53,16 +121,12 @@ router.post("/stream", async (req, res) => {
   res.flushHeaders();
 
   const onClose = () => {
-  // Normal response completion must not be treated
-  // as a client disconnect.
-  if (!res.writableEnded && !controller.signal.aborted) {
-    controller.abort(
-      new Error("CLIENT_DISCONNECTED")
-    );
-  }
-};
+    if (!res.writableEnded && !controller.signal.aborted) {
+      controller.abort(new Error("CLIENT_DISCONNECTED"));
+    }
+  };
 
-res.once("close", onClose);
+  res.once("close", onClose);
 
   const heartbeat = setInterval(() => {
     if (!res.destroyed && !res.writableEnded) {
@@ -76,32 +140,37 @@ res.once("close", onClose);
       status: "streaming"
     });
 
-const send = async (event, data) => {
-  if (controller.signal.aborted) return;
-  if (!sendSSE(res, event, data)) {
-    controller.abort();
-  }
-};
+    const send = async (event, data) => {
+      if (controller.signal.aborted) return;
+      if (!sendSSE(res, event, data)) {
+        controller.abort();
+      }
+    };
 
     const useMock = process.env.WCM39_MOCK_GRAPH === "true";
 
-const result = useMock
-  ? await runMockStream({
-      signal: controller.signal,
-      delayMs: 500,
-      send
-    })
-  : await (async () => {
-      const { graph } = await getGraphRuntime();
+    const result = useMock
+      ? await runMockStream({
+          signal: controller.signal,
+          delayMs: 500,
+          send
+        })
+      : await (async () => {
+          const { graph } = await getGraphRuntime();
 
-      return runGraphStream({
-        graph,
-        prompt,
-        threadId: streamId,
-        signal: controller.signal,
-        send
-      });
-    })();
+          return runGraphStream({
+            graph,
+            prompt,
+            threadId: streamId,
+            signal: controller.signal,
+            send,
+            onApprovalRequired: (details) =>
+              createPendingActionRecord({
+                userId,
+                ...details
+              })
+          });
+        })();
 
     if (
       result.status === "cancelled" &&
@@ -114,20 +183,18 @@ const result = useMock
       });
     }
   } catch (error) {
-  if (isAbortError(error, controller.signal)) {
-    // Client disconnected or cancellation requested.
-    // Do not write to a closed response.
-    return;
-  }
+    if (isAbortError(error, controller.signal)) {
+      return;
+    }
 
-  console.error("[WCM-40] Stream execution failed:", {
-    code: formatStreamError(error).code
-  });
+    console.error("[WCM-40] Stream execution failed:", {
+      code: formatStreamError(error).code
+    });
 
-  if (!res.destroyed && !res.writableEnded) {
-    sendSSE(res, "error", formatStreamError(error));
-  }
-} finally {
+    if (!res.destroyed && !res.writableEnded) {
+      sendSSE(res, "error", formatStreamError(error));
+    }
+  } finally {
     clearInterval(heartbeat);
     res.removeListener("close", onClose);
     activeStreams.delete(streamId);
