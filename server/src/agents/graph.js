@@ -24,7 +24,11 @@ export const GraphState = Annotation.Root({
   steps: Annotation(),
   human_approval: Annotation(),
   output: Annotation(),
-  status: Annotation()
+  status: Annotation(),
+  messages: Annotation({
+    reducer: (current = [], update = []) => [...current, ...update],
+    default: () => []
+  })
 });
 
 async function supervisorNode(state, router = routeIntent) {
@@ -103,20 +107,32 @@ function routeToSpecialist(state) {
 // Default generic specialist node (preserves backward compatibility with WCM-35/36 mocks)
 async function specialistNode(state) {
   const specialist = state.specialist ?? "general";
+  const output = `MOCK SPECIALIST RESULT: ${state.prompt}`;
   return {
-    output: `MOCK SPECIALIST RESULT: ${state.prompt}`,
+    output,
     status: "completed",
-    specialist
+    specialist,
+    messages: [{
+      role: "assistant",
+      content: output,
+      createdAt: new Date().toISOString()
+    }]
   };
 }
 
 // Specialized retrieval agent node (WCM-38 / Track 2)
 async function retrievalSpecialistNode(state) {
   const result = await invokeRetrievalAgent(state.prompt);
+  const output = result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`;
   return {
-    output: result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`,
+    output,
     status: "completed",
-    specialist: "retrieval"
+    specialist: "retrieval",
+    messages: [{
+      role: "assistant",
+      content: output,
+      createdAt: new Date().toISOString()
+    }]
   };
 }
 
@@ -125,10 +141,16 @@ async function architectSpecialistNode(state) {
   const result = await invokeArchitectAgent(state.prompt, {
     taskId: state.taskId
   });
+  const output = result.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${state.prompt}`;
   return {
-    output: result.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${state.prompt}`,
+    output,
     status: "completed",
-    specialist: "architect"
+    specialist: "architect",
+    messages: [{
+      role: "assistant",
+      content: output,
+      createdAt: new Date().toISOString()
+    }]
   };
 }
 

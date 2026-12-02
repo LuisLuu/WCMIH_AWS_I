@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import wcm30Router from './src/api/routes/wcm30.js';
 import keyRingRouter from './src/api/routes/keyRing.js';
 import vaultRouter from './src/api/routes/vault.js';
+import sessionsRouter from './src/api/routes/sessions.js';
 dotenv.config();
 
 const app = express();
@@ -66,6 +67,9 @@ app.use('/api/chat/actions', verifyToken, actionsRouter);
 
 // WCM-31: JWT-protected SSE streaming and cancellation
 app.use('/api/chat', verifyToken, streamRouter);
+
+// WCM-44: authenticated persistent chat sessions
+app.use('/api/sessions', verifyToken, sessionsRouter);
 
 // WCM-29: Key Ring API (verify internal auth in Batch 2 before changing mount)
 app.use('/api/keys', keyRingRouter);
