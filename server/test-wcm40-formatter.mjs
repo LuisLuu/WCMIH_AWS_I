@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {
   formatStreamError,
+  getStreamErrorDiagnostics,
   isAbortError
 } from "./src/streaming/streamErrorFormatter.js";
 
@@ -28,15 +29,29 @@ const nested = formatStreamError({
 });
 check("Nested 429 detected", nested.status, 429);
 
+const authFailure = formatStreamError({
+  cause: { status: 403, message: "API key rejected" }
+});
+check("Provider auth error is actionable", authFailure.code, "PROVIDER_AUTH_FAILED");
+
+const missingProvider = formatStreamError(
+  new Error("NO_AI_PROVIDER_CONFIGURED")
+);
+check(
+  "Missing provider configuration is explicit",
+  missingProvider.code,
+  "NO_AI_PROVIDER_CONFIGURED"
+);
+
 // Test 5: Standard provider failure
 const generic = formatStreamError({
   status: 500,
   message: "Provider internal error"
 });
-check("Generic error code", generic.code, "STREAM_EXECUTION_FAILED");
+check("Provider availability error is explicit", generic.code, "PROVIDER_UNAVAILABLE");
 
-// Test 6: Generic failure is not retryable by default
-check("Generic retryable", generic.retryable, false);
+// Test 6: Provider availability failures are retryable
+check("Provider unavailable is retryable", generic.retryable, true);
 
 // Test 7: Sensitive error details are hidden
 const secret = formatStreamError({
@@ -46,6 +61,19 @@ const secret = formatStreamError({
 check(
   "Provider secret not exposed",
   JSON.stringify(secret).includes("secret123"),
+  false
+);
+
+const diagnostics = getStreamErrorDiagnostics({
+  name: "APIError",
+  status: 401,
+  code: "invalid_api_key",
+  message: "Invalid API key: gsk_123456789012345678901234567890"
+});
+check("Diagnostics preserve provider status", diagnostics[0].status, 401);
+check(
+  "Diagnostics redact provider keys",
+  JSON.stringify(diagnostics).includes("gsk_123456789012345678901234567890"),
   false
 );
 
@@ -72,4 +100,4 @@ check(
   false
 );
 
-console.log(`SUCCESS: ${passed}/10 WCM-40 formatter tests passed`);
+console.log(`SUCCESS: ${passed}/14 WCM-40 formatter tests passed`);

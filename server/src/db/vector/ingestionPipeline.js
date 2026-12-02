@@ -1,5 +1,5 @@
-import { generateMockEmbedding } from '../queries/vectorSearch.js';
 import { pool } from '../../config/db.js';
+import { embedDocuments } from '../../config/embeddings.js';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
@@ -148,6 +148,7 @@ export async function ingestDocument({
     throw new Error('Failed to create text chunks from document');
   }
 
+  const embeddings = await embedDocuments(chunks, { userId });
   const client = typeof dbClient.connect === 'function' ? await dbClient.connect() : dbClient;
   const isDedicatedClient = typeof dbClient.connect === 'function';
 
@@ -166,8 +167,7 @@ export async function ingestDocument({
 
     for (let i = 0; i < chunks.length; i++) {
       const chunkText = chunks[i];
-      // Generate 768-dim normalized embedding matching Migration 006
-      const embeddingArray = await generateMockEmbedding(chunkText);
+      const embeddingArray = embeddings[i];
       const vectorLiteral = '[' + embeddingArray.join(',') + ']';
 
       const chunkMetadata = {

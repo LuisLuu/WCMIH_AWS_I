@@ -90,6 +90,7 @@ export async function runMockStream({
 export async function runGraphStream({
   graph,
   prompt,
+  userId,
   threadId,
   signal,
   send,
@@ -111,6 +112,7 @@ export async function runGraphStream({
     const events = graph.streamEvents(
       {
         taskId: threadId,
+        userId,
         prompt: prompt.trim(),
         messages: [{
           role: "user",

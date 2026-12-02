@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import { Command } from "@langchain/langgraph";
 import { graph } from "./src/agents/graph.js";
 
+process.env.MOCK_AGENTS = "true";
+
 let passed = 0;
 
 function check(name, condition) {

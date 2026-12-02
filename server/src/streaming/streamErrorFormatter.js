@@ -37,6 +37,75 @@ function findRateLimit(error) {
   return null;
 }
 
+function findProviderError(error) {
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const status = Number(
+      current.status ?? current.statusCode ??
+      current.response?.status
+    );
+    if (Number.isInteger(status) && status >= 400 && status <= 599) {
+      return { status, code: current.code };
+    }
+
+    if (current.message === "NO_AI_PROVIDER_CONFIGURED") {
+      return { code: "NO_AI_PROVIDER_CONFIGURED" };
+    }
+
+    current = current.cause;
+  }
+
+  return null;
+}
+
+function sanitizeDiagnosticMessage(message) {
+  return String(message || "")
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[REDACTED]")
+    .replace(/\b(?:gsk_|sk-or-v1-|sk-)[A-Za-z0-9_-]{16,}\b/g, "[REDACTED]")
+    .replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, "$1[REDACTED]")
+    .slice(0, 240);
+}
+
+export function getStreamErrorDiagnostics(error) {
+  const diagnostics = [];
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const status = Number(
+      current.status ?? current.statusCode ??
+      current.response?.status
+    );
+    const entry = {
+      name: typeof current.name === "string" ? current.name : "Error"
+    };
+
+    if (Number.isInteger(status) && status >= 100 && status <= 599) {
+      entry.status = status;
+    }
+    if (typeof current.code === "string") {
+      entry.code = current.code.slice(0, 80);
+    }
+    if (typeof current.message === "string") {
+      entry.message = sanitizeDiagnosticMessage(current.message);
+    }
+
+    diagnostics.push(entry);
+    current = current.cause;
+  }
+
+  return diagnostics;
+}
+
 export function isAbortError(error, signal) {
   return Boolean(
     signal?.aborted ||
@@ -53,6 +122,40 @@ export function formatStreamError(error) {
       code: "RATE_LIMIT_EXCEEDED",
       status: 429,
       message: "AI provider rate limit reached. Please try again later.",
+      retryable: true
+    };
+  }
+
+  const providerError = findProviderError(error);
+  if (providerError?.code === "NO_AI_PROVIDER_CONFIGURED") {
+    return {
+      code: providerError.code,
+      status: 503,
+      message: "No AI provider key is configured. Add a Gemini, Groq or OpenRouter key.",
+      retryable: false
+    };
+  }
+  if (providerError?.status === 401 || providerError?.status === 403) {
+    return {
+      code: "PROVIDER_AUTH_FAILED",
+      status: providerError.status,
+      message: "The AI provider rejected this key or account access. Check the key and provider access.",
+      retryable: false
+    };
+  }
+  if (providerError?.status === 404) {
+    return {
+      code: "PROVIDER_MODEL_UNAVAILABLE",
+      status: 502,
+      message: "The configured AI model is unavailable. Update the provider model configuration.",
+      retryable: false
+    };
+  }
+  if (providerError?.status >= 500) {
+    return {
+      code: "PROVIDER_UNAVAILABLE",
+      status: 502,
+      message: "The AI provider is temporarily unavailable. Please try again.",
       retryable: true
     };
   }

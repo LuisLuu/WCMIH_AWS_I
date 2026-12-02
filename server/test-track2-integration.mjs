@@ -7,6 +7,8 @@ import { routeIntent } from './src/agents/supervisor.js';
 import { createProjectGraph } from './src/agents/graph.js';
 import { MemorySaver, Command } from '@langchain/langgraph';
 
+process.env.MOCK_AGENTS = 'true';
+
 let passed = 0;
 
 function check(name, condition) {
@@ -158,6 +160,7 @@ const retConfig = { configurable: { thread_id: randomUUID() } };
 const retResult = await retrievalGraph.invoke(
   {
     taskId: randomUUID(),
+    userId: randomUUID(),
     prompt: 'Query policy guidelines for data retention'
   },
   retConfig

@@ -129,3 +129,20 @@ export async function getDecryptedApiKey(userId, provider) {
 
   return decryptApiKey(encrypted, userId, name);
 }
+
+export async function resolveApiKey(
+  userId,
+  provider,
+  systemApiKey,
+  aliases = []
+) {
+  let userApiKey = null;
+  if (userId) {
+    for (const name of [provider, ...aliases]) {
+      userApiKey = await getDecryptedApiKey(userId, name);
+      if (userApiKey) break;
+    }
+  }
+
+  return userApiKey || systemApiKey?.trim() || null;
+}

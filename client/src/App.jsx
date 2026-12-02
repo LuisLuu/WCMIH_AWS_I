@@ -25,6 +25,10 @@ function AuthenticatedWorkspace({ health }) {
 
   // Key Ring state
   const [providers, setProviders] = useState([]);
+  const [keyProvider, setKeyProvider] = useState("gemini");
+  const [keyValue, setKeyValue] = useState("");
+  const [keyMsg, setKeyMsg] = useState("");
+  const [keyError, setKeyError] = useState("");
   const [keyProvider, setKeyProvider] = useState('openai');
   const [keyValue, setKeyValue] = useState('');
   const [keyMsg, setKeyMsg] = useState('');
@@ -380,6 +384,32 @@ export default function App() {
       .catch(() => setHealth('Offline (Cannot reach API)'));
   }, []);
 
+                <form
+                  onSubmit={handleSaveKey}
+                  style={{ display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" }}
+                >
+                  <select
+                    value={keyProvider}
+                    onChange={(e) => setKeyProvider(e.target.value)}
+                    aria-label="API key provider"
+                    style={{ ...ui.input, width: 220 }}
+                  >
+                    <option value="gemini">Gemini</option>
+                    <option value="groq">Groq</option>
+                    <option value="openrouter">OpenRouter</option>
+                  </select>
+                  <input
+                    type="password"
+                    value={keyValue}
+                    onChange={(e) => setKeyValue(e.target.value)}
+                    placeholder="API Key"
+                    autoComplete="off"
+                    style={{ ...ui.input, flex: 1, minWidth: 220 }}
+                  />
+                  <button type="submit" style={ui.primaryBtn}>
+                    Save Key
+                  </button>
+                </form>
   if (!authChecked) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#F6F4FB] text-sm text-[#6B708C]">
