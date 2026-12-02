@@ -6,6 +6,8 @@ import { createProjectGraph } from "./src/agents/graph.js";
 import { MemorySaver } from "@langchain/langgraph";
 import { randomUUID } from "node:crypto";
 
+process.env.MOCK_AGENTS = "true";
+
 const userId = "11111111-1111-4111-8111-111111111111";
 const otherUserId = "22222222-2222-4222-8222-222222222222";
 const now = new Date().toISOString();

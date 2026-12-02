@@ -1,6 +1,10 @@
 
 import { z } from "zod";
-import { getSupervisorModel } from "../config/models.js";
+import {
+  LIVE_PROVIDER_MODELS,
+  getSupervisorModel,
+  recordProviderUsage
+} from "../config/models.js";
 
 
 export const escalationSchema = z.object({
@@ -67,10 +71,13 @@ function mockRoute(prompt, taskId) {
     lower.includes("audit") ||
     lower.includes("search") ||
     lower.includes("knowledge") ||
-    lower.includes("doc");
+    lower.includes("doc") ||
+    /\b[\p{L}\p{N}_-]+\.(?:txt|md|pdf)\b/iu.test(prompt);
 
   let specialist = "general";
-  if (lower.includes("retrieval") || lower.includes("search") || lower.includes("knowledge") || lower.includes("document") || lower.includes("doc")) {
+  if (lower.includes("docker") || lower.includes("infrastructure") || lower.includes("deploy")) {
+    specialist = "infrastructure";
+  } else if (lower.includes("retrieval") || lower.includes("search") || lower.includes("knowledge") || lower.includes("document") || /\bdoc\b/.test(lower) || /\b[\p{L}\p{N}_-]+\.(?:txt|md|pdf)\b/iu.test(prompt)) {
     specialist = "retrieval";
   } else if (lower.includes("architect") || lower.includes("system design") || lower.includes("audit") || lower.includes("high-stakes")) {
     specialist = "architect";
@@ -78,14 +85,12 @@ function mockRoute(prompt, taskId) {
     specialist = "coding";
   } else if (lower.includes("database") || lower.includes("sql") || lower.includes("postgres")) {
     specialist = "database";
-  } else if (lower.includes("infrastructure") || lower.includes("docker") || lower.includes("deploy")) {
-    specialist = "infrastructure";
   }
 
   return {
     taskId,
     mode: complex ? "ESCALATE" : "DIRECT",
-    targetModel: complex ? "premium" : "gemini-2.5-flash",
+    targetModel: complex ? "premium" : LIVE_PROVIDER_MODELS.gemini,
     specialist: complex ? specialist : "general",
     steps: complex
       ? ["Review requested action", `Execute delegation via ${specialist} specialist`, "Request approval"]
@@ -99,7 +104,7 @@ function mockRoute(prompt, taskId) {
 export async function routeIntent(
   prompt,
   taskId,
-  { model } = {}
+  { model, userId } = {}
 ) {
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new Error("Prompt must be a non-empty string");
@@ -110,7 +115,7 @@ export async function routeIntent(
   }
 
   const supervisorModel =
-    model ?? getSupervisorModel();
+    model ?? await getSupervisorModel({ userId });
 
   if (!supervisorModel) {
     return mockRoute(prompt, taskId);
@@ -119,16 +124,19 @@ export async function routeIntent(
   // Fail closed if structured routing cannot be performed.
   // Do not silently switch to keyword-based routing
   // after a real provider failure.
-  if (typeof supervisorModel.withStructuredOutput !== "function") {
+  const modelInstance = supervisorModel.model ?? supervisorModel;
+  if (typeof modelInstance.withStructuredOutput !== "function") {
     throw new Error(
       "Supervisor model does not support structured output"
     );
   }
 
   const structuredModel =
-    supervisorModel.withStructuredOutput(escalationSchema);
+    modelInstance.withStructuredOutput(escalationSchema, {
+      includeRaw: true
+    });
 
-  const raw = await structuredModel.invoke([
+  const response = await structuredModel.invoke([
     {
       role: "system",
       content: SYSTEM_PROMPT
@@ -139,13 +147,25 @@ export async function routeIntent(
     }
   ]);
 
+  const raw = response?.parsed ?? response;
   const decision = escalationSchema.parse(raw);
+
+  if (userId && supervisorModel.provider && response?.raw) {
+    await recordProviderUsage({
+      response: response.raw,
+      provider: supervisorModel.provider,
+      modelName: supervisorModel.modelName,
+      userId,
+      sessionId: taskId,
+      agentId: "supervisor"
+    });
+  }
 
   if (decision.mode === "DIRECT") {
     return {
       taskId,
       mode: "DIRECT",
-      targetModel: "gemini-2.5-flash",
+      targetModel: LIVE_PROVIDER_MODELS.gemini,
       specialist: "general",
       steps: []
     };

@@ -15,8 +15,16 @@
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { getModelAdapter } from '../../config/models.js';
-import { searchKnowledgeVault, generateMockEmbedding } from '../../db/queries/vectorSearch.js';
+import {
+  collectModelStream,
+  getModelAdapter,
+  recordProviderUsage
+} from '../../config/models.js';
+import { embedQuery } from '../../config/embeddings.js';
+import {
+  extractFileNameReference,
+  searchKnowledgeVault
+} from '../../db/queries/vectorSearch.js';
 
 // ---------------------------------------------------------------------------
 // System prompt
@@ -25,7 +33,9 @@ const SYSTEM_PROMPT = `You are an Enterprise Knowledge Retrieval Specialist. \
 You have access to a Vector Knowledge Vault containing SAP architecture docs, \
 AWS runbooks, and company policies. Answer questions using ONLY the provided \
 context. If the context doesn't contain enough information, say so clearly. \
-Always cite your sources by file_name.`;
+Always cite your sources by file_name. A document whose filename was explicitly \
+requested is relevant context; inspect its contents before saying that no relevant \
+document was found.`;
 
 // ---------------------------------------------------------------------------
 // LangChain Tool: vector_vault_search
@@ -42,31 +52,7 @@ Always cite your sources by file_name.`;
  */
 const vectorVaultSearchTool = tool(
   async ({ query, source_type, limit }) => {
-    // 1. Generate the query embedding
-    let queryEmbedding;
-
-    if (process.env.MOCK_AGENTS === 'true') {
-      // Deterministic mock embedding — matches the WCM-37 seeder approach
-      queryEmbedding = generateMockEmbedding(query);
-    } else {
-      // ── Real embedding (swap this block to use a live embedding API) ──
-      // Example with OpenAI:
-      //   const { OpenAIEmbeddings } = await import('@langchain/openai');
-      //   const embedder = new OpenAIEmbeddings({ model: 'text-embedding-ada-002' });
-      //   queryEmbedding = await embedder.embedQuery(query);
-      //
-      // Example with Google GenAI (768-dim — pad to 1536 before passing):
-      //   const { GoogleGenerativeAIEmbeddings } = await import('@langchain/google-genai');
-      //   const embedder = new GoogleGenerativeAIEmbeddings({ model: 'embedding-001' });
-      //   const raw = await embedder.embedQuery(query);
-      //   queryEmbedding = [...raw, ...new Array(1536 - raw.length).fill(0)];
-      //
-      // For now, fall back to mock so the tool never hard-crashes without keys.
-      console.warn('[vectorVaultSearchTool] No real embedding provider configured — falling back to mock embedding.');
-      queryEmbedding = generateMockEmbedding(query);
-    }
-
-    // 2. Search the vault
+    const queryEmbedding = await embedQuery(query);
     const rows = await searchKnowledgeVault(queryEmbedding, {
       limit,
       sourceType: source_type ?? null,
@@ -131,25 +117,23 @@ const vectorVaultSearchTool = tool(
  * @returns {Promise<{ answer: string, sources: string[], rawChunks: object[] }>}
  */
 export async function invokeRetrievalAgent(userQuery, options = {}) {
-  const { sourceType = null, userId = null, limit = 5 } = options;
+  const { sourceType = null, userId = null, sessionId = null, limit = 5 } = options;
 
-  // ── Step 1: Generate query embedding ──────────────────────────────────────
-  let queryEmbedding;
-  if (process.env.MOCK_AGENTS === 'true') {
-    queryEmbedding = generateMockEmbedding(userQuery);
-  } else {
-    // See vectorVaultSearchTool above for real embedding provider examples.
-    console.warn('[invokeRetrievalAgent] No real embedding provider configured — using mock embedding.');
-    queryEmbedding = generateMockEmbedding(userQuery);
-  }
+  const queryEmbedding = await embedQuery(userQuery, { userId });
 
-  // ── Step 2: Search the Knowledge Vault ────────────────────────────────────
-  let rawChunks = [];
-  try {
-    rawChunks = await searchKnowledgeVault(queryEmbedding, { limit, userId, sourceType });
-  } catch (dbErr) {
-    console.warn("[invokeRetrievalAgent] Knowledge Vault search warning:", dbErr.message);
-    rawChunks = [];
+  const fileName = extractFileNameReference(userQuery);
+  let rawChunks = await searchKnowledgeVault(queryEmbedding, {
+    limit,
+    userId,
+    sourceType,
+    fileName
+  });
+  if (rawChunks.length === 0 && fileName) {
+    rawChunks = await searchKnowledgeVault(queryEmbedding, {
+      limit,
+      userId,
+      sourceType
+    });
   }
 
   // ── Step 3: Build context string ──────────────────────────────────────────
@@ -178,7 +162,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   }
 
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
-  const model = getModelAdapter();
+  const { model, provider, modelName } = await getModelAdapter({ userId });
 
   const messages = [
     new SystemMessage(SYSTEM_PROMPT),
@@ -188,27 +172,18 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     ),
   ];
 
-  let answer;
-  try {
-    const response = await model.invoke(messages);
-
-    // MockDriver._call() returns a plain string; real LangChain models return
-    // an AIMessage object — handle both gracefully.
-    if (typeof response === 'string') {
-      answer = response;
-    } else if (response?.content != null) {
-      answer = typeof response.content === 'string'
-        ? response.content
-        : JSON.stringify(response.content);
-    } else {
-      answer = String(response);
-    }
-  } catch (err) {
-    // Degrade gracefully so the caller still gets a structured response
-    console.error('[invokeRetrievalAgent] LLM invocation failed:', err.message);
-    answer = `[LLM Error] ${err.message}. Retrieved ${rawChunks.length} document chunk(s) from the vault (see rawChunks).`;
+  const { content: answer, usageResponse } =
+    await collectModelStream(model, messages);
+  if (userId && provider !== "mock") {
+    await recordProviderUsage({
+      response: usageResponse,
+      provider,
+      modelName,
+      userId,
+      sessionId,
+      agentId: "retrieval"
+    });
   }
-
   // ── Step 5: Return structured result ──────────────────────────────────────
   return {
     answer,

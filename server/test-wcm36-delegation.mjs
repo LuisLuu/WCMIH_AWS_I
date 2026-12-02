@@ -10,6 +10,8 @@ import {
   createProjectGraph
 } from "./src/agents/graph.js";
 
+process.env.MOCK_AGENTS = "true";
+
 let passed = 0;
 
 function check(name, actual, expected) {

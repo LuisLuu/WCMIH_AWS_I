@@ -1,31 +1,207 @@
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
-import { RunnableWithFallbacks } from "@langchain/core/runnables";
 import { SimpleChatModel } from "@langchain/core/language_models/chat_models";
+import { getDecryptedApiKey } from "../services/keyRingService.js";
+import { logModelUsage } from "../services/telemetryService.js";
 
-// Safety check: Fail loudly and clearly if keys are missing
-if (!process.env.OPENROUTER_API_KEY && process.env.MOCK_AGENTS !== "true") {
-  console.warn("⚠️  WARNING: OPENROUTER_API_KEY is missing from your .env file.");
-}
-if (!process.env.GEMINI_API_KEY && process.env.MOCK_AGENTS !== "true") {
-  console.warn("⚠️  WARNING: GEMINI_API_KEY is missing from your .env file.");
-}
+export const LIVE_PROVIDER_MODELS = Object.freeze({
+  groq: "openai/gpt-oss-20b",
+  openrouter: "google/gemma-4-31b-it:free",
+  gemini: "gemini-3.5-flash-lite"
+});
 
-const openRouterFree = new ChatOpenAI({
-  model: "google/gemini-2.5-flash:free",
-  configuration: {
-    baseURL: "https://openrouter.ai/api/v1",
-    apiKey: process.env.OPENROUTER_API_KEY || "missing-key", 
+const PROVIDERS = [
+  {
+    name: "groq",
+    model: LIVE_PROVIDER_MODELS.groq,
+    create: (apiKey) => new ChatOpenAI({
+      model: LIVE_PROVIDER_MODELS.groq,
+      apiKey,
+      streamUsage: true,
+      configuration: { baseURL: "https://api.groq.com/openai/v1" },
+      timeout: 30000,
+      maxRetries: 0
+    })
   },
-  timeout: 8000, 
-  maxRetries: 0, 
-});
+  {
+    name: "openrouter",
+    model: LIVE_PROVIDER_MODELS.openrouter,
+    create: (apiKey) => new ChatOpenAI({
+      model: LIVE_PROVIDER_MODELS.openrouter,
+      apiKey,
+      streamUsage: true,
+      configuration: { baseURL: "https://openrouter.ai/api/v1" },
+      timeout: 30000,
+      maxRetries: 0
+    })
+  },
+  {
+    name: "gemini",
+    model: LIVE_PROVIDER_MODELS.gemini,
+    create: (apiKey) => new ChatGoogleGenerativeAI({
+      model: LIVE_PROVIDER_MODELS.gemini,
+      apiKey,
+      maxRetries: 0
+    })
+  }
+];
 
-const geminiFree = new ChatGoogleGenerativeAI({
-  model: "gemini-1.5-flash",
-  apiKey: process.env.GEMINI_API_KEY || "missing-key",
-  maxRetries: 0,
-});
+function getSystemApiKey(provider) {
+  if (provider === "gemini") {
+    return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  }
+  if (provider === "groq") return process.env.GROQ_API_KEY;
+  if (provider === "openrouter") return process.env.OPENROUTER_API_KEY;
+  return undefined;
+}
+
+async function getConfiguredModels(userId) {
+  const byokModels = [];
+  const systemModels = [];
+
+  for (const provider of PROVIDERS) {
+    const aliases = provider.name === "gemini" ? ["google"] : [];
+    let userApiKey = null;
+    if (userId) {
+      for (const name of [provider.name, ...aliases]) {
+        userApiKey = await getDecryptedApiKey(userId, name);
+        if (userApiKey) break;
+      }
+    }
+
+    if (userApiKey) {
+      byokModels.push({
+        provider: provider.name,
+        modelName: provider.model,
+        model: provider.create(userApiKey)
+      });
+    }
+
+    const systemApiKey = getSystemApiKey(provider.name);
+    if (systemApiKey) {
+      systemModels.push({
+        provider: provider.name,
+        modelName: provider.model,
+        model: provider.create(systemApiKey)
+      });
+    }
+  }
+
+  const configured = [...byokModels, ...systemModels];
+  if (configured.length === 0) {
+    throw new Error("NO_AI_PROVIDER_CONFIGURED");
+  }
+
+  return configured;
+}
+
+function withProviderFallbacks(configured) {
+  const [primary, ...fallbacks] = configured;
+  return {
+    ...primary,
+    model: fallbacks.length
+      ? primary.model.withFallbacks({
+          fallbacks: fallbacks.map(({ model }) => model)
+        })
+      : primary.model
+  };
+}
+
+export function extractProviderUsage(response) {
+  const usage = response?.usage_metadata ??
+    response?.response_metadata?.tokenUsage ??
+    response?.response_metadata?.usage ??
+    response?.usage;
+  const promptTokens = usage?.input_tokens ??
+    usage?.promptTokens ??
+    usage?.prompt_tokens;
+  const completionTokens = usage?.output_tokens ??
+    usage?.completionTokens ??
+    usage?.completion_tokens;
+
+  if (
+    !Number.isSafeInteger(promptTokens) ||
+    !Number.isSafeInteger(completionTokens) ||
+    promptTokens < 0 ||
+    completionTokens < 0
+  ) {
+    return null;
+  }
+
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens
+  };
+}
+
+export async function collectModelStream(model, messages) {
+  let content = "";
+  let usageResponse = null;
+  for await (const chunk of await model.stream(messages)) {
+    usageResponse = chunk;
+    if (typeof chunk === "string") {
+      content += chunk;
+    } else if (typeof chunk.content === "string") {
+      content += chunk.content;
+    } else if (Array.isArray(chunk.content)) {
+      content += chunk.content
+        .filter((part) => typeof part?.text === "string")
+        .map((part) => part.text)
+        .join("");
+    }
+  }
+  return { content, usageResponse };
+}
+
+export async function recordProviderUsage({
+  response,
+  provider,
+  modelName,
+  userId,
+  sessionId,
+  agentId
+}) {
+  if (!userId) return null;
+
+  const usage = extractProviderUsage(response);
+  if (!usage) {
+    throw new Error(`PROVIDER_USAGE_UNAVAILABLE:${provider}`);
+  }
+
+  const responseModel = response?.response_metadata?.model_name ??
+    response?.response_metadata?.model;
+  const providerHint = response?.response_metadata?.provider ??
+    response?.response_metadata?.model_provider;
+  let actualProvider = provider;
+  if (typeof providerHint === "string" &&
+      ["groq", "openrouter", "gemini"].includes(providerHint.toLowerCase())) {
+    actualProvider = providerHint.toLowerCase();
+  } else if (typeof responseModel === "string") {
+    if (/^openai\/gpt-oss-20b$/i.test(responseModel)) {
+      actualProvider = "groq";
+    } else if (
+      responseModel.includes("/") ||
+      responseModel.includes(":free")
+    ) {
+      actualProvider = "openrouter";
+    } else if (/gemini/i.test(responseModel)) {
+      actualProvider = "gemini";
+    }
+  }
+
+  await logModelUsage({
+    userId,
+    sessionId: sessionId || null,
+    provider: actualProvider,
+    modelName: responseModel || modelName,
+    agentId,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens
+  });
+
+  return usage;
+}
 
 // The fully implemented mock class
 class MockDriver extends SimpleChatModel {
@@ -59,30 +235,23 @@ class MockDriver extends SimpleChatModel {
   }
 }
 
-export const getModelAdapter = () => {
-  if (process.env.MOCK_AGENTS === "true") return new MockDriver({});
-  
-  return openRouterFree.withFallbacks({
-    fallbacks: [geminiFree, new MockDriver({})],
-  });
-};
+export async function getModelAdapter({ userId } = {}) {
+  if (process.env.MOCK_AGENTS === "true") {
+    return {
+      model: new MockDriver({}),
+      provider: "mock",
+      modelName: "mock-model"
+    };
+  }
 
-/**
- * WCM-36: Return a real chat model for structured routing.
- * Avoid wrapping it in RunnableWithFallbacks here.
- */
-export function getSupervisorModel() {
+  return withProviderFallbacks(await getConfiguredModels(userId));
+}
+
+export async function getSupervisorModel({ userId } = {}) {
   if (process.env.MOCK_AGENTS === "true") {
     return null;
   }
 
-  if (process.env.OPENROUTER_API_KEY) {
-    return openRouterFree;
-  }
-
-  if (process.env.GEMINI_API_KEY) {
-    return geminiFree;
-  }
-
-  return null;
+  const configured = await getConfiguredModels(userId);
+  return configured[0];
 }

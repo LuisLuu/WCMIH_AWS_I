@@ -1,16 +1,14 @@
+import 'dotenv/config';
 import express from 'express';
 import authRouter from './src/api/routes/auth.js';
 import actionsRouter from './src/api/routes/actions.js';
 import streamRouter from './src/api/routes/stream.js';
 import cors from 'cors';
 import verifyToken from './src/api/middlewares/auth.js';
-import dotenv from 'dotenv';
 import wcm30Router from './src/api/routes/wcm30.js';
 import keyRingRouter from './src/api/routes/keyRing.js';
 import vaultRouter from './src/api/routes/vault.js';
 import sessionsRouter from './src/api/routes/sessions.js';
-dotenv.config();
-
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
 const CLIENT_URL = process.env.CLIENT_URL;

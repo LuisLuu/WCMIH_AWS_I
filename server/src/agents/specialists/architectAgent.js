@@ -1,7 +1,11 @@
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { getModelAdapter } from '../../config/models.js';
+import {
+  collectModelStream,
+  getModelAdapter,
+  recordProviderUsage
+} from '../../config/models.js';
 
 // ---------------------------------------------------------------------------
 // System prompt
@@ -51,30 +55,27 @@ const architectureAuditTool = tool(
  * @returns {Promise<{ answer: string, specialist: string, riskLevel: string, steps: string[] }>}
  */
 export async function invokeArchitectAgent(prompt, options = {}) {
-  const model = getModelAdapter();
+  const { model, provider, modelName } = await getModelAdapter({
+    userId: options.userId
+  });
 
   const messages = [
     new SystemMessage(SYSTEM_PROMPT),
     new HumanMessage(`Architecture Task Analysis:\n\n${prompt}`)
   ];
 
-  let answer;
-  try {
-    const response = await model.invoke(messages);
-    if (typeof response === 'string') {
-      answer = response;
-    } else if (response?.content != null) {
-      answer = typeof response.content === 'string'
-        ? response.content
-        : JSON.stringify(response.content);
-    } else {
-      answer = String(response);
-    }
-  } catch (err) {
-    console.error('[invokeArchitectAgent] LLM invocation failed:', err.message);
-    answer = `[Architectural Analysis Completed]: Plan verified for prompt: "${prompt}".`;
+  const { content: answer, usageResponse } =
+    await collectModelStream(model, messages);
+  if (options.userId && provider !== "mock") {
+    await recordProviderUsage({
+      response: usageResponse,
+      provider,
+      modelName,
+      userId: options.userId,
+      sessionId: options.taskId,
+      agentId: "architect"
+    });
   }
-
   return {
     specialist: 'architect',
     answer,

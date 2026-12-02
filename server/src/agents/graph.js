@@ -7,6 +7,12 @@ import {
 } from "@langchain/langgraph";
 
 import { MemorySaver } from "@langchain/langgraph";
+import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import {
+  collectModelStream,
+  getModelAdapter,
+  recordProviderUsage
+} from "../config/models.js";
 import { routeIntent } from "./supervisor.js";
 import { invokeRetrievalAgent } from "./specialists/retrievalAgent.js";
 import { invokeArchitectAgent } from "./specialists/architectAgent.js";
@@ -17,6 +23,7 @@ export { invokeRetrievalAgent, invokeArchitectAgent };
 // WCM-35: Real LangGraph state schema
 export const GraphState = Annotation.Root({
   taskId: Annotation(),
+  userId: Annotation(),
   prompt: Annotation(),
   mode: Annotation(),
   targetModel: Annotation(),
@@ -34,7 +41,8 @@ export const GraphState = Annotation.Root({
 async function supervisorNode(state, router = routeIntent) {
   const result = await router(
     state.prompt,
-    state.taskId
+    state.taskId,
+    { userId: state.userId }
   );
 
   return {
@@ -107,7 +115,38 @@ function routeToSpecialist(state) {
 // Default generic specialist node (preserves backward compatibility with WCM-35/36 mocks)
 async function specialistNode(state) {
   const specialist = state.specialist ?? "general";
-  const output = `MOCK SPECIALIST RESULT: ${state.prompt}`;
+  let output;
+  if (process.env.MOCK_AGENTS === "true") {
+    output = `MOCK SPECIALIST RESULT: ${state.prompt}`;
+  } else {
+    const { model, provider, modelName } = await getModelAdapter({
+      userId: state.userId
+    });
+    const { content, usageResponse } = await collectModelStream(model, [
+      new SystemMessage(
+        `You are the ${specialist} specialist. Give a clear, accurate answer. ` +
+        "Do not claim to have performed actions that you have not performed."
+      ),
+      new HumanMessage(state.prompt)
+    ]);
+
+    if (!content.trim()) {
+      throw new Error("SPECIALIST_RETURNED_EMPTY_RESPONSE");
+    }
+
+    if (state.userId && provider !== "mock") {
+      await recordProviderUsage({
+        response: usageResponse,
+        provider,
+        modelName,
+        userId: state.userId,
+        sessionId: state.taskId,
+        agentId: specialist
+      });
+    }
+    output = content;
+  }
+
   return {
     output,
     status: "completed",
@@ -122,7 +161,10 @@ async function specialistNode(state) {
 
 // Specialized retrieval agent node (WCM-38 / Track 2)
 async function retrievalSpecialistNode(state) {
-  const result = await invokeRetrievalAgent(state.prompt);
+  const result = await invokeRetrievalAgent(state.prompt, {
+    userId: state.userId,
+    sessionId: state.taskId
+  });
   const output = result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`;
   return {
     output,
@@ -139,7 +181,8 @@ async function retrievalSpecialistNode(state) {
 // Specialized architecture & execution agent node (WCM-46 / Track 2)
 async function architectSpecialistNode(state) {
   const result = await invokeArchitectAgent(state.prompt, {
-    taskId: state.taskId
+    taskId: state.taskId,
+    userId: state.userId
   });
   const output = result.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${state.prompt}`;
   return {

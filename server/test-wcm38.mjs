@@ -1,10 +1,12 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import { invokeRetrievalAgent } from './src/agents/graph.js';
 
 console.log('🔍 Testing WCM-38 RAG Agent...\n');
 
 const result = await invokeRetrievalAgent(
-  'What is the SAP HANA high availability configuration?'
+  'What is the SAP HANA high availability configuration?',
+  { userId: process.env.TEST_USER_ID || randomUUID() }
 );
 
 console.log('=== ANSWER ===');

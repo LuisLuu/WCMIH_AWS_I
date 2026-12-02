@@ -1,4 +1,5 @@
 import {
+  getStreamErrorDiagnostics,
   formatStreamError,
   isAbortError
 } from "../../streaming/streamErrorFormatter.js";
@@ -205,6 +206,7 @@ router.post("/stream", async (req, res) => {
           return runGraphStream({
             graph,
             prompt,
+            userId,
             threadId: sessionId,
             signal: controller.signal,
             send,
@@ -232,7 +234,8 @@ router.post("/stream", async (req, res) => {
     }
 
     console.error("[WCM-40] Stream execution failed:", {
-      code: formatStreamError(error).code
+      code: formatStreamError(error).code,
+      cause: getStreamErrorDiagnostics(error)
     });
 
     if (!res.destroyed && !res.writableEnded) {

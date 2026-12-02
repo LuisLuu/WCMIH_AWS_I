@@ -26,21 +26,57 @@ export async function generateMockEmbedding(queryInput) {
   return vector.map(val => val / (norm || 1));
 }
 
-export async function searchKnowledgeVault(queryText, options = {}) {
-  const queryEmbedding = await generateMockEmbedding(queryText);
+export function extractFileNameReference(queryText) {
+  if (typeof queryText !== 'string') return null;
+  return queryText.match(/\b[\p{L}\p{N}_-]+\.(?:txt|md|pdf)\b/iu)?.[0] ?? null;
+}
+
+export function buildKnowledgeVaultSearchQuery(queryEmbedding, options = {}) {
+  if (
+    !Array.isArray(queryEmbedding) ||
+    queryEmbedding.length !== 768 ||
+    queryEmbedding.some(value => !Number.isFinite(value))
+  ) {
+    throw new Error('Invalid 768-dimensional query embedding');
+  }
+  if (typeof options.userId !== 'string' || !options.userId) {
+    throw new Error('Knowledge Vault search requires an authenticated user');
+  }
+
   const vectorString = '[' + queryEmbedding.join(',') + ']';
+  const params = [vectorString, options.userId];
+  const filters = ['user_id = $2'];
+  if (options.sourceType) {
+    params.push(options.sourceType);
+    filters.push(`source_type = $${params.length}`);
+  }
+  if (options.fileName) {
+    params.push(options.fileName);
+    filters.push(`LOWER(file_name) = LOWER($${params.length})`);
+  }
+  params.push(options.limit || (options.fileName ? 20 : 5));
+
+  return {
+    sql: `
+      SELECT *, 1 - (embedding <=> $1::vector) AS similarity
+      FROM document_memories
+      WHERE ${filters.join(' AND ')}
+      ORDER BY embedding <=> $1::vector
+      LIMIT $${params.length};
+    `,
+    params
+  };
+}
+
+export async function searchKnowledgeVault(queryEmbedding, options = {}) {
+  const { sql, params } = buildKnowledgeVaultSearchQuery(
+    queryEmbedding,
+    options
+  );
 
   const client = await pool.connect();
   try {
-    const limit = options.limit || 5;
-    // Dùng SELECT * và tính similarity tránh lỗi thiếu cột cụ thể
-    const query = `
-      SELECT *, 1 - (embedding <=> $1::vector) AS similarity
-      FROM document_memories
-      ORDER BY embedding <=> $1::vector
-      LIMIT $2;
-    `;
-    const result = await client.query(query, [vectorString, limit]);
+    const result = await client.query(sql, params);
     return result.rows;
   } finally {
     client.release();

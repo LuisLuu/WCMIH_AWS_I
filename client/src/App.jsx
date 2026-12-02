@@ -44,7 +44,7 @@ export default function App() {
 
   // Key Ring state
   const [providers, setProviders] = useState([]);
-  const [keyProvider, setKeyProvider] = useState("openai");
+  const [keyProvider, setKeyProvider] = useState("gemini");
   const [keyValue, setKeyValue] = useState("");
   const [keyMsg, setKeyMsg] = useState("");
   const [keyError, setKeyError] = useState("");
@@ -504,13 +504,16 @@ export default function App() {
                   onSubmit={handleSaveKey}
                   style={{ display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" }}
                 >
-                  <input
-                    type="text"
+                  <select
                     value={keyProvider}
                     onChange={(e) => setKeyProvider(e.target.value)}
-                    placeholder="Provider (e.g. openai, anthropic, gemini)"
+                    aria-label="API key provider"
                     style={{ ...ui.input, width: 220 }}
-                  />
+                  >
+                    <option value="gemini">Gemini</option>
+                    <option value="groq">Groq</option>
+                    <option value="openrouter">OpenRouter</option>
+                  </select>
                   <input
                     type="password"
                     value={keyValue}

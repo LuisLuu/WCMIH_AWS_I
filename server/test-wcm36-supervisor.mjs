@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   routeIntent
 } from "./src/agents/supervisor.js";
+import { LIVE_PROVIDER_MODELS } from "./src/config/models.js";
 
 let passed = 0;
 
@@ -141,7 +142,7 @@ await test("Direct route normalized to free tier", async () => {
   );
 
   assert.equal(result.mode, "DIRECT");
-  assert.equal(result.targetModel, "gemini-2.5-flash");
+  assert.equal(result.targetModel, LIVE_PROVIDER_MODELS.gemini);
   assert.deepEqual(result.steps, []);
 });
 await test("Too many steps rejected", async () => {
@@ -205,7 +206,22 @@ await test("Invalid specialist rejected", async () => {
   );
 });
 
+await test("Docker routes to infrastructure in offline mode", async () => {
+  const previousMockMode = process.env.MOCK_AGENTS;
+  process.env.MOCK_AGENTS = "true";
+  try {
+    const result = await routeIntent("Create a Docker deployment", "task-14");
+    assert.equal(result.specialist, "infrastructure");
+  } finally {
+    if (previousMockMode === undefined) {
+      delete process.env.MOCK_AGENTS;
+    } else {
+      process.env.MOCK_AGENTS = previousMockMode;
+    }
+  }
+});
+
 
 console.log(
-  `SUCCESS: ${passed}/13 WCM-36 supervisor tests passed`
+  `SUCCESS: ${passed}/14 WCM-36 supervisor tests passed`
 );
