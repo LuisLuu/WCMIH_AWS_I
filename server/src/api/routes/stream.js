@@ -1,4 +1,4 @@
-import {
+﻿import {
   formatStreamError,
   isAbortError
 } from "../../streaming/streamErrorFormatter.js";
@@ -14,8 +14,87 @@ import { randomUUID } from "node:crypto";
 
 const router = express.Router();
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
+
+async function ensureSessionForStream({ userId, requestedSessionId, prompt }) {
+  const autoTitle = prompt.trim().slice(0, 80);
+
+  if (requestedSessionId) {
+    if (!UUID_REGEX.test(requestedSessionId)) {
+      const err = new Error("INVALID_SESSION_ID");
+      err.status = 400;
+      throw err;
+    }
+
+    const { rows } = await pool.query(
+      `SELECT id, title FROM sessions WHERE id = $1 AND user_id = $2`,
+      [requestedSessionId, userId]
+    );
+
+    if (rows.length === 0) {
+      const err = new Error("SESSION_NOT_FOUND");
+      err.status = 404;
+      throw err;
+    }
+
+    const pendingCheck = await pool.query(
+      `SELECT id FROM pending_actions
+       WHERE session_id = $1
+         AND user_id = $2
+         AND status = 'PENDING'
+         AND expires_at > CURRENT_TIMESTAMP
+       LIMIT 1`,
+      [requestedSessionId, userId]
+    );
+
+    if (pendingCheck.rows.length > 0) {
+      const err = new Error("Resolve the pending approval checkpoint before sending a new message.");
+      err.status = 409;
+      err.code = "PENDING_APPROVAL_EXISTS";
+      throw err;
+    }
+
+    if (rows[0].title === "New Chat") {
+      await pool.query(
+        `UPDATE sessions SET title = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+        [autoTitle, requestedSessionId]
+      );
+    } else {
+      await pool.query(
+        `UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [requestedSessionId]
+      );
+    }
+
+    return requestedSessionId;
+  }
+
+  const newSessionId = randomUUID();
+  await pool.query(
+    `INSERT INTO sessions (id, user_id, title, workspace_type)
+     VALUES ($1, $2, $3, 'CHAT')`,
+    [newSessionId, userId, autoTitle]
+  );
+
+  return newSessionId;
+}
+
+async function saveSessionMessage({ sessionId, role, content, agent = null, metadata = {} }) {
+  if (!content || !content.trim()) return;
+  await pool.query(
+    `INSERT INTO session_messages (session_id, role, content, agent, metadata)
+     VALUES ($1, $2, $3, $4, $5::jsonb)`,
+    [sessionId, role, content, agent, JSON.stringify(metadata)]
+  );
+  await pool.query(
+    `UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+    [sessionId]
+  );
+}
 
 async function createPendingActionRecord({
   userId,
@@ -33,7 +112,7 @@ async function createPendingActionRecord({
     await client.query(
       `INSERT INTO sessions (id, user_id, title, workspace_type)
        VALUES ($1, $2, $3, 'CHAT')
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT (id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP`,
       [threadId, userId, prompt.slice(0, 120)]
     );
 
@@ -87,6 +166,7 @@ async function createPendingActionRecord({
 router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
+  const requestedSessionId = req.body?.sessionId || null;
 
   if (!userId) {
     return res.status(401).json({
@@ -101,6 +181,25 @@ router.post("/stream", async (req, res) => {
   ) {
     return res.status(400).json({
       error: "INVALID_PROMPT"
+    });
+  }
+
+  let sessionId;
+  try {
+    sessionId = await ensureSessionForStream({
+      userId,
+      requestedSessionId,
+      prompt
+    });
+    await saveSessionMessage({
+      sessionId,
+      role: "user",
+      content: prompt.trim()
+    });
+  } catch (err) {
+    return res.status(err.status || 500).json({
+      error: err.code || err.message || "SESSION_ERROR",
+      message: err.message
     });
   }
 
@@ -134,14 +233,22 @@ router.post("/stream", async (req, res) => {
     }
   }, 15000);
 
+  let assistantBuffer = "";
+  let assistantAgent = "specialist";
+
   try {
     sendSSE(res, "ready", {
       streamId,
+      sessionId,
       status: "streaming"
     });
 
     const send = async (event, data) => {
       if (controller.signal.aborted) return;
+      if (event === "token" && typeof data?.content === "string") {
+        assistantBuffer += data.content;
+        if (data.agent) assistantAgent = data.agent;
+      }
       if (!sendSSE(res, event, data)) {
         controller.abort();
       }
@@ -161,7 +268,7 @@ router.post("/stream", async (req, res) => {
           return runGraphStream({
             graph,
             prompt,
-            threadId: streamId,
+            threadId: sessionId,
             signal: controller.signal,
             send,
             onApprovalRequired: (details) =>
@@ -172,6 +279,17 @@ router.post("/stream", async (req, res) => {
           });
         })();
 
+    if (result.status === "completed" && assistantBuffer.trim()) {
+      await saveSessionMessage({
+        sessionId,
+        role: "assistant",
+        content: assistantBuffer,
+        agent: assistantAgent
+      }).catch((err) =>
+        console.error("[stream] Failed to persist assistant message:", err.message)
+      );
+    }
+
     if (
       result.status === "cancelled" &&
       !res.destroyed &&
@@ -179,6 +297,7 @@ router.post("/stream", async (req, res) => {
     ) {
       sendSSE(res, "cancelled", {
         streamId,
+        sessionId,
         status: "cancelled"
       });
     }

@@ -1,4 +1,4 @@
-import express from "express";
+﻿import express from "express";
 import { Command } from "@langchain/langgraph";
 import { pool } from "../../config/db.js";
 import { getGraph } from "../../agents/graphRuntime.js";
@@ -122,6 +122,34 @@ router.post("/:actionId/decide", async (req, res) => {
        SET status = $1, resolved_at = CURRENT_TIMESTAMP
        WHERE id = $2`,
       [databaseStatus, actionId]
+    );
+
+    const persistedContent =
+      decision === "REJECT"
+        ? "Execution rejected by operator. Specialist agent remained dormant."
+        : (result.output || "Approved action completed.");
+
+    await client.query(
+      `INSERT INTO session_messages (session_id, role, content, agent, metadata)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [
+        action.session_id,
+        decision === "REJECT" ? "system" : "assistant",
+        persistedContent,
+        result.specialist ?? "specialist",
+        JSON.stringify({
+          actionId,
+          decision,
+          targetModel: result.targetModel ?? null
+        })
+      ]
+    );
+
+    await client.query(
+      `UPDATE sessions
+       SET updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [action.session_id]
     );
 
     await client.query("COMMIT");

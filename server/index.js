@@ -1,7 +1,8 @@
-import express from 'express';
+﻿import express from 'express';
 import authRouter from './src/api/routes/auth.js';
 import actionsRouter from './src/api/routes/actions.js';
 import streamRouter from './src/api/routes/stream.js';
+import sessionsRouter from './src/api/routes/sessions.js';
 import cors from 'cors';
 import verifyToken from './src/api/middlewares/auth.js';
 import dotenv from 'dotenv';
@@ -65,6 +66,7 @@ app.get('/api/protected', verifyToken, (req, res) => {
 app.use('/api/chat/actions', verifyToken, actionsRouter);
 
 // WCM-31: JWT-protected SSE streaming and cancellation
+app.use('/api/sessions', verifyToken, sessionsRouter);
 app.use('/api/chat', verifyToken, streamRouter);
 
 // WCM-29: Key Ring API (verify internal auth in Batch 2 before changing mount)
