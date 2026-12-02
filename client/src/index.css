@@ -1,0 +1,26 @@
+﻿@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    background-color: #f6f5fb;
+    color: #2f3349;
+  }
+
+  h1, h2, h3 {
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  }
+}
+
+@keyframes authFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.auth-float {
+  animation: authFloat 5.5s ease-in-out infinite;
+}
