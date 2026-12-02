@@ -21,14 +21,116 @@ export default function WCM31Stream({ isAuthenticated }) {
   const [error, setError] = useState("");
   const [pendingApproval, setPendingApproval] = useState(null);
   const [decisionBusy, setDecisionBusy] = useState(false);
+  const [sessions, setSessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [messages, setMessages] = useState([]);
 
   const activeRef = useRef(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setSessions([]);
+      setActiveSessionId(null);
+      setMessages([]);
+      setEvents([]);
+      setOutput("");
+      setPendingApproval(null);
+      return;
+    }
+
+    refreshSessions()
+      .then(async (data) => {
+        const latest = data.sessions?.[0];
+        if (latest) await openSession(latest.id);
+      })
+      .catch((err) => setError(err.message));
+  }, [isAuthenticated]);
 
   useEffect(() => {
     return () => {
       activeRef.current?.controller.abort();
     };
   }, []);
+
+  async function refreshSessions(selectId = null) {
+    const data = await apiRequest("/api/sessions");
+    setSessions(data.sessions || []);
+    if (selectId) {
+      setActiveSessionId(selectId);
+    }
+    return data;
+  }
+
+  async function createSession() {
+    if (busy) return;
+    try {
+      const data = await apiRequest("/api/sessions", { method: "POST" });
+      setSessions((prev) => [data.session, ...prev]);
+      setActiveSessionId(data.session.id);
+      setMessages([]);
+      setEvents([]);
+      setOutput("");
+      setError("");
+      setPendingApproval(null);
+      setStreamId(null);
+      setStatus("idle");
+    } catch (err) {
+      setError(`Could not create session: ${err.message}`);
+    }
+  }
+
+  async function openSession(sessionId) {
+    if (busy || sessionId === activeSessionId) return;
+    try {
+      const data = await apiRequest(`/api/sessions/${sessionId}`);
+      setActiveSessionId(sessionId);
+      setMessages(data.messages || []);
+      setEvents([]);
+      const lastAssistant = [...(data.messages || [])]
+        .reverse()
+        .find((message) => message.role === "assistant");
+      setOutput(lastAssistant?.content || "");
+      const action = data.pendingActions?.[0];
+      setPendingApproval(action ? {
+        actionId: action.id,
+        sessionId,
+        specialist: action.target_agent,
+        targetModel:
+          action.action_payload?.targetModel ||
+          action.action_payload?.target_model ||
+          "premium",
+        steps: action.action_payload?.steps || [],
+      } : null);
+      setStatus(action ? "awaiting_approval" : "completed");
+      setStreamId(null);
+      setError("");
+    } catch (err) {
+      setError(`Could not open session: ${err.message}`);
+    }
+  }
+
+  async function deleteSession(sessionId) {
+    if (busy) return;
+    try {
+      await apiRequest(`/api/sessions/${sessionId}`, { method: "DELETE" });
+      const remaining = sessions.filter((session) => session.id !== sessionId);
+      setSessions(remaining);
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null);
+        setMessages([]);
+        setEvents([]);
+        setOutput("");
+        setPendingApproval(null);
+        setStreamId(null);
+        setStatus("idle");
+        if (remaining[0]) {
+          await openSession(remaining[0].id);
+        }
+      }
+    } catch (err) {
+      setError(`Could not delete session: ${err.message}`);
+    }
+  }
 
   async function startStream() {
     if (!isAuthenticated || activeRef.current || !prompt.trim()) {
@@ -50,11 +152,28 @@ export default function WCM31Stream({ isAuthenticated }) {
     setStatus("streaming");
 
     try {
+      let sessionId = activeSessionId;
+      if (!sessionId) {
+        const created = await apiRequest("/api/sessions", {
+          method: "POST",
+        });
+        sessionId = created.session.id;
+        setActiveSessionId(sessionId);
+        setSessions((prev) => [created.session, ...prev]);
+      }
+
+      const userMessage = {
+        role: "user",
+        content: prompt.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, userMessage]);
+
       const response = await fetch(`${API_URL}/api/chat/stream`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, sessionId }),
         signal: task.controller.signal,
       });
 
@@ -107,6 +226,7 @@ export default function WCM31Stream({ isAuthenticated }) {
           if (event === "ready") {
             task.streamId = data.streamId;
             setStreamId(data.streamId);
+            if (data.sessionId) setActiveSessionId(data.sessionId);
           }
 
           if (task.stopRequested && event !== "cancelled") {
@@ -117,6 +237,23 @@ export default function WCM31Stream({ isAuthenticated }) {
 
           if (event === "token") {
             setOutput((prev) => prev + (data.content || ""));
+            setMessages((prev) => {
+              const last = prev.at(-1);
+              if (last?.role === "assistant") {
+                return [
+                  ...prev.slice(0, -1),
+                  { ...last, content: last.content + (data.content || "") },
+                ];
+              }
+              return [
+                ...prev,
+                {
+                  role: "assistant",
+                  content: data.content || "",
+                  createdAt: new Date().toISOString(),
+                },
+              ];
+            });
           }
 
           if (event === "approval_required") {
@@ -153,6 +290,7 @@ export default function WCM31Stream({ isAuthenticated }) {
           setStatus("error");
           setError("Stream closed unexpectedly");
         }
+        await refreshSessions(sessionId);
       }
     } catch (err) {
       if (task.stopRequested || err.name === "AbortError") {
@@ -223,9 +361,20 @@ export default function WCM31Stream({ isAuthenticated }) {
         setOutput(
           "Execution rejected by operator. Specialist agent remained dormant."
         );
+        setMessages((prev) => [...prev, {
+          role: "assistant",
+          content: "Execution rejected by operator.",
+          createdAt: new Date().toISOString(),
+        }]);
       } else if (data.output) {
         setOutput(data.output);
+        setMessages((prev) => [...prev, {
+          role: "assistant",
+          content: data.output,
+          createdAt: new Date().toISOString(),
+        }]);
       }
+      await refreshSessions(data.threadId || pendingApproval.sessionId);
     } catch (err) {
       setError(`Decision failed: ${err.message}`);
     } finally {
@@ -270,6 +419,51 @@ export default function WCM31Stream({ isAuthenticated }) {
               {chip.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      <div style={styles.sessionBar}>
+        <button
+          type="button"
+          onClick={createSession}
+          disabled={!isAuthenticated || busy}
+          style={styles.newSessionBtn}
+        >
+          New Thread
+        </button>
+        <div style={styles.sessionList}>
+          {sessions.map((session) => (
+            <div key={session.id} style={styles.sessionItem}>
+              <button
+                type="button"
+                onClick={() => openSession(session.id)}
+                disabled={busy}
+                title={session.title}
+                style={{
+                  ...styles.sessionBtn,
+                  ...(activeSessionId === session.id
+                    ? styles.activeSessionBtn
+                    : {}),
+                }}
+              >
+                {session.title || "New Chat"}
+                {session.pending_action_count > 0 ? " • Approval" : ""}
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete ${session.title || "session"}`}
+                title="Delete thread"
+                onClick={() => deleteSession(session.id)}
+                disabled={busy}
+                style={styles.deleteSessionBtn}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          {sessions.length === 0 && (
+            <span style={styles.muted}>No saved threads yet.</span>
+          )}
         </div>
       </div>
 
@@ -358,6 +552,20 @@ export default function WCM31Stream({ isAuthenticated }) {
 
       <div style={styles.splitGrid}>
         <div>
+          <h3 style={styles.h3}>Conversation History</h3>
+          <div style={styles.historyBox}>
+            {messages.length === 0 && (
+              <span style={styles.muted}>No messages in this thread yet.</span>
+            )}
+            {messages.map((message, idx) => (
+              <div key={`${idx}-${message.role}`} style={styles.messageItem}>
+                <strong style={styles.messageRole}>
+                  {message.role === "user" ? "You" : "Project V"}
+                </strong>
+                <div>{message.content}</div>
+              </div>
+            ))}
+          </div>
           <h3 style={styles.h3}>Streaming Output</h3>
           <div style={styles.outputBox}>
             {output ||
@@ -411,6 +619,57 @@ const styles = {
   h2: { margin: "0 0 4px", fontSize: 18, color: "#f8fafc" },
   h3: { margin: "16px 0 8px", fontSize: 14, color: "#cbd5e1" },
   muted: { margin: 0, fontSize: 13, color: "#94a3b8" },
+  sessionBar: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 10,
+    marginBottom: 12,
+    flexWrap: "wrap",
+  },
+  sessionList: {
+    display: "flex",
+    gap: 8,
+    flexWrap: "wrap",
+    flex: 1,
+  },
+  sessionItem: {
+    display: "flex",
+    maxWidth: 280,
+  },
+  newSessionBtn: {
+    background: "#0e7490",
+    color: "#ecfeff",
+    border: "1px solid #0891b2",
+    borderRadius: 6,
+    padding: "7px 10px",
+    cursor: "pointer",
+  },
+  sessionBtn: {
+    maxWidth: 240,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    background: "#1e293b",
+    color: "#cbd5e1",
+    border: "1px solid #334155",
+    borderRadius: "6px 0 0 6px",
+    padding: "7px 9px",
+    cursor: "pointer",
+  },
+  activeSessionBtn: {
+    background: "#164e63",
+    color: "#cffafe",
+    borderColor: "#06b6d4",
+  },
+  deleteSessionBtn: {
+    background: "#1e293b",
+    color: "#fca5a5",
+    border: "1px solid #334155",
+    borderLeft: 0,
+    borderRadius: "0 6px 6px 0",
+    padding: "4px 8px",
+    cursor: "pointer",
+  },
   chipBtn: {
     background: "#1e293b",
     color: "#e2e8f0",
@@ -522,6 +781,28 @@ const styles = {
     whiteSpace: "pre-wrap",
     color: "#f1f5f9",
     fontSize: 14,
+  },
+  historyBox: {
+    background: "#0b0f19",
+    border: "1px solid #263147",
+    borderRadius: 8,
+    padding: 12,
+    minHeight: 120,
+    maxHeight: 260,
+    overflowY: "auto",
+    color: "#f1f5f9",
+    fontSize: 13,
+  },
+  messageItem: {
+    padding: "8px 0",
+    borderBottom: "1px solid #1e293b",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+  },
+  messageRole: {
+    display: "block",
+    color: "#67e8f9",
+    marginBottom: 4,
   },
   logBox: {
     background: "#0b0f19",

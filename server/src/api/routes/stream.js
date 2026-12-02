@@ -13,6 +13,8 @@ import express from "express";
 import { randomUUID } from "node:crypto";
 
 const router = express.Router();
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
@@ -29,13 +31,6 @@ async function createPendingActionRecord({
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-
-    await client.query(
-      `INSERT INTO sessions (id, user_id, title, workspace_type)
-       VALUES ($1, $2, $3, 'CHAT')
-       ON CONFLICT (id) DO NOTHING`,
-      [threadId, userId, prompt.slice(0, 120)]
-    );
 
     const { rows } = await client.query(
       `INSERT INTO pending_actions (
@@ -87,6 +82,7 @@ async function createPendingActionRecord({
 router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
+  const requestedSessionId = req.body?.sessionId;
 
   if (!userId) {
     return res.status(401).json({
@@ -104,11 +100,58 @@ router.post("/stream", async (req, res) => {
     });
   }
 
+  if (
+    requestedSessionId !== undefined &&
+    (typeof requestedSessionId !== "string" ||
+      !UUID_PATTERN.test(requestedSessionId))
+  ) {
+    return res.status(400).json({
+      error: "INVALID_SESSION_ID"
+    });
+  }
+
+  const sessionId = requestedSessionId || randomUUID();
+  const activeSession = Array.from(activeStreams.values())
+    .some(stream => stream.sessionId === sessionId);
+
+  if (activeSession) {
+    return res.status(409).json({
+      error: "SESSION_STREAM_ALREADY_ACTIVE"
+    });
+  }
+
+  if (requestedSessionId) {
+    const { rows } = await pool.query(
+      `UPDATE sessions
+       SET title = CASE
+             WHEN title = 'New Chat' THEN $3
+             ELSE title
+           END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1 AND user_id = $2
+       RETURNING id`,
+      [sessionId, userId, prompt.trim().slice(0, 120)]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        error: "SESSION_NOT_FOUND"
+      });
+    }
+  } else {
+    await pool.query(
+      `INSERT INTO sessions (id, user_id, title, workspace_type)
+       VALUES ($1, $2, $3, 'CHAT')`,
+      [sessionId, userId, prompt.trim().slice(0, 120)]
+    );
+  }
+
   const streamId = randomUUID();
   const controller = new AbortController();
 
   activeStreams.set(streamId, {
     userId,
+    sessionId,
     controller
   });
 
@@ -137,6 +180,7 @@ router.post("/stream", async (req, res) => {
   try {
     sendSSE(res, "ready", {
       streamId,
+      sessionId,
       status: "streaming"
     });
 
@@ -161,7 +205,7 @@ router.post("/stream", async (req, res) => {
           return runGraphStream({
             graph,
             prompt,
-            threadId: streamId,
+            threadId: sessionId,
             signal: controller.signal,
             send,
             onApprovalRequired: (details) =>

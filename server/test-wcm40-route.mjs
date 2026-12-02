@@ -8,13 +8,29 @@ process.env.WCM39_MOCK_GRAPH = "true";
 
 const { default: streamRouter } =
   await import("./src/api/routes/stream.js");
+const { pool } = await import("./src/config/db.js");
+const userId = "11111111-1111-4111-8111-111111111111";
+let createdSession;
+let titledSession;
+
+pool.query = async (sql, params) => {
+  if (sql.includes("INSERT INTO sessions")) {
+    createdSession = { id: params[0], title: params[2] };
+    return { rows: [createdSession] };
+  }
+  if (sql.includes("UPDATE sessions")) {
+    titledSession = { id: params[0], title: params[2] };
+    return { rows: [{ id: params[0] }] };
+  }
+  throw new Error(`Unexpected SQL query: ${sql}`);
+};
 
 const app = express();
 app.use(express.json());
 
 // Test-only identity. Production JWT remains unchanged.
 app.use("/api/chat", (req, res, next) => {
-  req.user = { sub: "wcm40-test-user" };
+  req.user = { sub: userId };
   next();
 });
 
@@ -70,6 +86,10 @@ try {
     "Ready event received",
     initialText.includes("event: ready")
   );
+  check("Stream creates a persistent session",
+    Boolean(createdSession?.id));
+  check("First prompt auto-titles the session",
+    createdSession?.title === "WCM40 client disconnect test");
 
   controller.abort();
 
@@ -92,8 +112,32 @@ try {
     (await health.json()).status === "OK"
   );
 
+  createdSession.title = "New Chat";
+  const resumeController = new AbortController();
+  const resumed = await fetch(`${base}/api/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt: "Continue existing thread",
+      sessionId: createdSession.id
+    }),
+    signal: resumeController.signal
+  });
+  check("Existing session can be resumed", resumed.status === 200);
+  const resumedReader = resumed.body.getReader();
+  const resumedFirst = await resumedReader.read();
+  const resumedText = new TextDecoder().decode(resumedFirst.value);
+  check(
+    "SSE ready event preserves the selected session ID",
+    resumedText.includes(createdSession.id)
+  );
+  check("Existing default title is updated from first prompt",
+    titledSession?.title === "Continue existing thread");
+  resumeController.abort();
+  await sleep(700);
+
   console.log(
-    `SUCCESS: ${passed}/7 WCM-40 real route tests passed`
+    `SUCCESS: ${passed}/12 WCM-40/WCM-44 route tests passed`
   );
 } finally {
   server.closeAllConnections();

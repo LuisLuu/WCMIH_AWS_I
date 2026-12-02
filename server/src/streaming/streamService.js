@@ -111,7 +111,12 @@ export async function runGraphStream({
     const events = graph.streamEvents(
       {
         taskId: threadId,
-        prompt: prompt.trim()
+        prompt: prompt.trim(),
+        messages: [{
+          role: "user",
+          content: prompt.trim(),
+          createdAt: new Date().toISOString()
+        }]
       },
       {
         version: "v2",
