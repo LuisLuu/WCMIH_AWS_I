@@ -37,6 +37,7 @@ async function runMigrations() {
     console.log('\n🎉 All migrations completed successfully!');
   } catch (err) {
     console.error('❌ An error occurred:', err);
+    process.exitCode = 1;
   } finally {
     client.release();
     await pool.end();

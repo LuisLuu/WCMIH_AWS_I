@@ -8,11 +8,61 @@ const ZERO_COST_MODELS = new Set([
 ]);
 
 const MAX_TOKENS = 2147483647;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function validTokens(value) {
   return Number.isSafeInteger(value) &&
     value > 0 &&
     value <= MAX_TOKENS;
+}
+
+export async function getDailyQuotaSummary(userId, db = pool) {
+  if (
+    typeof userId !== "string" ||
+    !UUID_PATTERN.test(userId)
+  ) {
+    throw new Error("INVALID_USER_ID");
+  }
+
+  const { rows } = await db.query(
+    `SELECT u.daily_token_limit,
+       COALESCE(SUM(q.total_tokens_used), 0)::text AS used
+     FROM users u
+     LEFT JOIN user_daily_token_usage q
+       ON q.user_id = u.id
+       AND q.usage_date =
+         (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
+     WHERE u.id = $1
+     GROUP BY u.id, u.daily_token_limit`,
+    [userId]
+  );
+
+  if (rows.length === 0) {
+    throw new Error("USER_NOT_FOUND");
+  }
+
+  const limit = rows[0].daily_token_limit;
+  const used = Number(rows[0].used);
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 0 ||
+    !Number.isSafeInteger(used) ||
+    used < 0
+  ) {
+    throw new Error("INVALID_DAILY_QUOTA");
+  }
+
+  const remaining = Math.max(0, limit - used);
+
+  return {
+    limit,
+    used,
+    remaining,
+    remainingPercent: limit === 0
+      ? 0
+      : Math.round((remaining / limit) * 10000) / 100
+  };
 }
 
 /**

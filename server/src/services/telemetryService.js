@@ -129,3 +129,97 @@ export async function logModelUsage(data, db = pool) {
 
   return result.rows[0];
 }
+
+function requireUserId(userId) {
+  if (
+    typeof userId !== "string" ||
+    !UUID_PATTERN.test(userId)
+  ) {
+    throw new Error("Invalid userId");
+  }
+}
+
+function safeAggregate(value, field) {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid ${field}`);
+  }
+
+  return parsed;
+}
+
+const UTC_DAY_FILTER = `
+  created_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
+    AT TIME ZONE 'UTC'
+  AND created_at < ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date + 1)
+    AT TIME ZONE 'UTC'`;
+
+export async function getDailyModelUsage(userId, db = pool) {
+  requireUserId(userId);
+
+  const { rows } = await db.query(
+    `SELECT provider, model_name,
+       COALESCE(SUM(prompt_tokens), 0)::text AS prompt_tokens,
+       COALESCE(SUM(completion_tokens), 0)::text AS completion_tokens,
+       COALESCE(SUM(total_tokens), 0)::text AS total_tokens
+     FROM telemetry_logs
+     WHERE user_id = $1 AND ${UTC_DAY_FILTER}
+     GROUP BY provider, model_name
+     ORDER BY provider, model_name`,
+    [userId]
+  );
+
+  return rows.map(row => ({
+    provider: row.provider,
+    modelName: row.model_name,
+    promptTokens: safeAggregate(row.prompt_tokens, "prompt tokens"),
+    completionTokens: safeAggregate(
+      row.completion_tokens,
+      "completion tokens"
+    ),
+    totalTokens: safeAggregate(row.total_tokens, "total tokens")
+  }));
+}
+
+export async function recordModelFailover({
+  userId,
+  streamId,
+  fromModel,
+  toModel
+}, db = pool) {
+  requireUserId(userId);
+
+  if (
+    typeof streamId !== "string" ||
+    !UUID_PATTERN.test(streamId) ||
+    typeof fromModel !== "string" ||
+    !fromModel.trim() ||
+    fromModel.length > 100 ||
+    typeof toModel !== "string" ||
+    !toModel.trim() ||
+    toModel.length > 100 ||
+    fromModel === toModel
+  ) {
+    throw new Error("Invalid failover event");
+  }
+
+  await db.query(
+    `INSERT INTO model_failover_events
+       (user_id, stream_id, from_model, to_model)
+     VALUES ($1, $2, $3, $4)`,
+    [userId, streamId, fromModel.trim(), toModel.trim()]
+  );
+}
+
+export async function getDailyFailoverCount(userId, db = pool) {
+  requireUserId(userId);
+
+  const { rows } = await db.query(
+    `SELECT COUNT(*)::text AS count
+     FROM model_failover_events
+     WHERE user_id = $1 AND ${UTC_DAY_FILTER}`,
+    [userId]
+  );
+
+  return safeAggregate(rows[0]?.count, "failover count");
+}

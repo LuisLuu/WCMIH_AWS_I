@@ -71,13 +71,17 @@ const result = await runGraphStream({
 });
 
 check("Graph execution completed", result.status, "completed");
-check("Supervisor start emitted", received[0].event, "agent_start");
-check("Supervisor name correct", received[0].data.agent, "supervisor_node");
-check("Supervisor end emitted", received[1].event, "agent_end");
-check("Specialist start emitted", received[2].event, "agent_start");
-check("First token emitted", received[3].data.content, "Hello ");
-check("Second token emitted", received[4].data.content, "from Project V");
-check("Specialist end emitted", received[5].event, "agent_end");
+const agentEvents = received.filter(
+  item => item.event === "agent_start" || item.event === "agent_end"
+);
+const tokenEvents = received.filter(item => item.event === "token");
+check("Supervisor start emitted", agentEvents[0].event, "agent_start");
+check("Supervisor name correct", agentEvents[0].data.agent, "supervisor_node");
+check("Supervisor end emitted", agentEvents[1].event, "agent_end");
+check("Specialist start emitted", agentEvents[2].event, "agent_start");
+check("First token emitted", tokenEvents[0].data.content, "Hello ");
+check("Second token emitted", tokenEvents[1].data.content, "from Project V");
+check("Specialist end emitted", agentEvents[3].event, "agent_end");
 check("Done event emitted", received.at(-1).event, "done");
 check("Done status correct", received.at(-1).data.status, "completed");
 
@@ -95,12 +99,12 @@ const approval = await runGraphStream({
 check("Approval status", approval.status, "awaiting_approval");
 check(
   "Approval event emitted",
-  approvalEvents.at(-2).event,
+  approvalEvents.find(item => item.event === "approval_required").event,
   "approval_required"
 );
 check(
   "Approval thread ID preserved",
-  approvalEvents.at(-2).data.threadId,
+  approvalEvents.find(item => item.event === "approval_required").data.threadId,
   "wcm39-test"
 );
 check(

@@ -20,6 +20,38 @@ export function sendSSE(res, event, data) {
   return true;
 }
 
+function getModelName(event) {
+  const candidates = [
+    event.metadata?.ls_model_name,
+    event.metadata?.model_name,
+    event.data?.kwargs?.model,
+    event.data?.kwargs?.model_name,
+    event.data?.chunk?.response_metadata?.model_name,
+    event.data?.chunk?.response_metadata?.model
+  ];
+
+  const model = candidates.find(
+    value => typeof value === "string" && value.trim()
+  );
+
+  return model ? model.trim().slice(0, 100) : null;
+}
+
+function getSpecialistName(name) {
+  return typeof name === "string" &&
+    /(?:specialist|architect|retrieval)/i.test(name)
+    ? name
+    : null;
+}
+
+async function sendTrace(send, stage, details = {}) {
+  await send("trace", {
+    stage,
+    timestamp: new Date().toISOString(),
+    ...details
+  });
+}
+
 /**
  * Local mock multi-agent streaming.
  * No external AI provider is called.
@@ -62,15 +94,23 @@ export async function runMockStream({
 
   try {
     signal?.throwIfAborted();
+    await sendTrace(send, "routing", { model: "mock-model" });
 
     for (const [event, data] of events) {
       await sleep(delayMs, undefined, { signal });
       signal?.throwIfAborted();
 
       await send(event, data);
+      if (event === "agent_start" && data.agent === "specialist") {
+        await sendTrace(send, "specialist_active", {
+          agent: data.agent,
+          model: "mock-model"
+        });
+      }
     }
 
     signal?.throwIfAborted();
+    await sendTrace(send, "completed", { model: "mock-model" });
     await send("done", { status: "completed" });
 
     return { status: "completed" };
@@ -93,7 +133,9 @@ export async function runGraphStream({
   threadId,
   signal,
   send,
-  onApprovalRequired
+  onApprovalRequired,
+  onFailover,
+  onModelUsage
 }) {
   if (!graph || typeof graph.streamEvents !== "function") {
     throw new Error("LANGGRAPH_NOT_AVAILABLE");
@@ -123,9 +165,90 @@ export async function runGraphStream({
     );
 
     let emittedToken = false;
+    let activeModel = null;
+    let activeAgent = "workflow";
+    let activeAgentModel = null;
+    let failedModel = null;
 
     for await (const event of events) {
       signal?.throwIfAborted();
+
+      if (event.event === "on_chat_model_error") {
+        failedModel = getModelName(event) || activeModel;
+      }
+
+      if (event.event === "on_chat_model_start") {
+        const model = getModelName(event);
+        let isFailover = false;
+        if (failedModel && model && model !== failedModel) {
+          await sendTrace(send, "failover", {
+            fromModel: failedModel,
+            model
+          });
+          if (typeof onFailover === "function") {
+            await onFailover({
+              fromModel: failedModel,
+              toModel: model
+            });
+          }
+          failedModel = null;
+          isFailover = true;
+        }
+        if (model) {
+          const isNewAgentModel = model !== activeAgentModel;
+          activeModel = model;
+          activeAgentModel = model;
+
+          if (!isFailover && isNewAgentModel) {
+            if (activeAgent === "supervisor_node") {
+              await sendTrace(send, "routing", {
+                agent: activeAgent,
+                model
+              });
+            } else if (getSpecialistName(activeAgent)) {
+              await sendTrace(send, "specialist_active", {
+                agent: activeAgent,
+                model
+              });
+            }
+          }
+        }
+      }
+
+      if (
+        event.event === "on_chat_model_end" &&
+        typeof onModelUsage === "function"
+      ) {
+        const modelName = getModelName(event) || activeModel;
+        const usage =
+          event.data?.output?.usage_metadata ??
+          event.data?.output?.response_metadata?.tokenUsage;
+        const promptTokens =
+          usage?.input_tokens ?? usage?.prompt_tokens ??
+          usage?.promptTokens;
+        const completionTokens =
+          usage?.output_tokens ?? usage?.completion_tokens ??
+          usage?.completionTokens;
+
+        if (
+          modelName &&
+          Number.isSafeInteger(promptTokens) &&
+          promptTokens >= 0 &&
+          Number.isSafeInteger(completionTokens) &&
+          completionTokens >= 0
+        ) {
+          await onModelUsage({
+            provider:
+              event.metadata?.ls_provider ??
+              event.data?.output?.response_metadata?.provider ??
+              "unknown",
+            agentId: activeAgent,
+            modelName,
+            promptTokens,
+            completionTokens
+          });
+        }
+      }
 
       if (event.event === "on_chat_model_stream") {
         const content = event.data?.chunk?.content;
@@ -139,9 +262,22 @@ export async function runGraphStream({
       }
 
       if (event.event === "on_chain_start" && event.name) {
+        activeAgent = event.name;
+        activeAgentModel = null;
         await send("agent_start", {
           agent: event.name
         });
+        if (event.name === "supervisor_node") {
+          await sendTrace(send, "routing", {
+            agent: event.name,
+            model: getModelName(event) || activeAgentModel
+          });
+        } else if (getSpecialistName(event.name)) {
+          await sendTrace(send, "specialist_active", {
+            agent: event.name,
+            model: getModelName(event) || activeAgentModel
+          });
+        }
       }
 
       if (event.event === "on_chain_end" && event.name) {
@@ -179,6 +315,11 @@ export async function runGraphStream({
     }
 
     if (awaitingApproval) {
+      await sendTrace(send, "awaiting_approval", {
+        agent: state?.values?.specialist || "general",
+        model: activeModel
+      });
+
       let approvalPayload = {
         threadId,
         status
@@ -205,6 +346,10 @@ export async function runGraphStream({
       }
 
       await send("approval_required", approvalPayload);
+    } else {
+      await sendTrace(send, "completed", {
+        model: activeModel
+      });
     }
 
     await send("done", {

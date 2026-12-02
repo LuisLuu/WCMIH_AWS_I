@@ -2,13 +2,16 @@ import {
   formatStreamError,
   isAbortError
 } from "../../streaming/streamErrorFormatter.js";
-import { getGraphRuntime } from "../../agents/graphRuntime.js";
+import { runGraphRuntimeStream } from "../../agents/graphRuntime.js";
 import {
-  runGraphStream,
   runMockStream,
   sendSSE
 } from "../../streaming/streamService.js";
 import { pool } from "../../config/db.js";
+import {
+  logModelUsage,
+  recordModelFailover
+} from "../../services/telemetryService.js";
 import express from "express";
 import { randomUUID } from "node:crypto";
 
@@ -155,22 +158,29 @@ router.post("/stream", async (req, res) => {
           delayMs: 500,
           send
         })
-      : await (async () => {
-          const { graph } = await getGraphRuntime();
-
-          return runGraphStream({
-            graph,
+      : await runGraphRuntimeStream({
             prompt,
             threadId: streamId,
             signal: controller.signal,
             send,
+            onFailover: ({ fromModel, toModel }) =>
+              recordModelFailover({
+                userId,
+                streamId,
+                fromModel,
+                toModel
+              }),
+            onModelUsage: usage =>
+              logModelUsage({
+                userId,
+                ...usage
+              }),
             onApprovalRequired: (details) =>
               createPendingActionRecord({
                 userId,
                 ...details
               })
           });
-        })();
 
     if (
       result.status === "cancelled" &&

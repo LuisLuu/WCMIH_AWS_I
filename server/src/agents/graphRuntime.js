@@ -1,6 +1,7 @@
 
 import { createProjectGraph } from "./graph.js";
 import { createPostgresCheckpointer } from "./postgresCheckpointer.js";
+import { runGraphStream } from "../streaming/streamService.js";
 
 let runtimePromise = null;
 
@@ -27,4 +28,12 @@ export async function getGraphRuntime() {
 export async function getGraph() {
   const runtime = await getGraphRuntime();
   return runtime.graph;
+}
+
+export async function runGraphRuntimeStream(options) {
+  const { graph } = await getGraphRuntime();
+  return runGraphStream({
+    graph,
+    ...options
+  });
 }
