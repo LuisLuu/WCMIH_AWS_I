@@ -170,8 +170,6 @@ router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
   const requestedSessionId = req.body?.sessionId || null;
-  const requestedSessionId = req.body?.sessionId;
-
   if (!userId) {
     return res.status(401).json({
       error: "UNAUTHORIZED"
@@ -216,8 +214,6 @@ router.post("/stream", async (req, res) => {
       error: "INVALID_SESSION_ID"
     });
   }
-
-  const sessionId = requestedSessionId || randomUUID();
   const activeSession = Array.from(activeStreams.values())
     .some(stream => stream.sessionId === sessionId);
 
