@@ -1,16 +1,15 @@
+import sessionsRouter from './src/api/routes/sessions.js';
+import telemetryRouter from "./src/api/routes/telemetry.js";
 import 'dotenv/config';
-import express from 'express';
 import express from 'express';
 import authRouter from './src/api/routes/auth.js';
 import actionsRouter from './src/api/routes/actions.js';
 import streamRouter from './src/api/routes/stream.js';
-import sessionsRouter from './src/api/routes/sessions.js';
 import cors from 'cors';
 import verifyToken from './src/api/middlewares/auth.js';
 import wcm30Router from './src/api/routes/wcm30.js';
 import keyRingRouter from './src/api/routes/keyRing.js';
 import vaultRouter from './src/api/routes/vault.js';
-import sessionsRouter from './src/api/routes/sessions.js';
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
 const CLIENT_URL = process.env.CLIENT_URL;
@@ -69,8 +68,9 @@ app.use('/api/chat/actions', verifyToken, actionsRouter);
 app.use('/api/sessions', verifyToken, sessionsRouter);
 app.use('/api/chat', verifyToken, streamRouter);
 
-// WCM-44: authenticated persistent chat sessions
-app.use('/api/sessions', verifyToken, sessionsRouter);
+// WCM-56: Authenticated telemetry summary
+app.use('/api/telemetry', verifyToken, telemetryRouter);
+
 
 // WCM-29: Key Ring API (verify internal auth in Batch 2 before changing mount)
 app.use('/api/keys', keyRingRouter);

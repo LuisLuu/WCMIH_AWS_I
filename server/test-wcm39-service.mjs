@@ -70,16 +70,31 @@ const result = await runGraphStream({
   }
 });
 
+// WCM-56: Keep legacy WCM-39 event assertions
+// independent from new workflow trace events.
+const legacyReceived = received.filter(
+  ({ event }) => event !== "workflow_trace"
+);
+
 check("Graph execution completed", result.status, "completed");
-check("Supervisor start emitted", received[0].event, "agent_start");
-check("Supervisor name correct", received[0].data.agent, "supervisor_node");
-check("Supervisor end emitted", received[1].event, "agent_end");
-check("Specialist start emitted", received[2].event, "agent_start");
-check("First token emitted", received[3].data.content, "Hello ");
-check("Second token emitted", received[4].data.content, "from Project V");
-check("Specialist end emitted", received[5].event, "agent_end");
-check("Done event emitted", received.at(-1).event, "done");
-check("Done status correct", received.at(-1).data.status, "completed");
+
+check("Supervisor start emitted", legacyReceived[0].event, "agent_start");
+
+check("Supervisor name correct", legacyReceived[0].data.agent, "supervisor_node");
+
+check("Supervisor end emitted", legacyReceived[1].event, "agent_end");
+
+check("Specialist start emitted", legacyReceived[2].event, "agent_start");
+
+check("First token emitted", legacyReceived[3].data.content, "Hello ");
+
+check("Second token emitted", legacyReceived[4].data.content, "from Project V");
+
+check("Specialist end emitted", legacyReceived[5].event, "agent_end");
+
+check("Done event emitted", legacyReceived.at(-1).event, "done");
+
+check("Done status correct", legacyReceived.at(-1).data.status, "completed");
 
 const approvalEvents = [];
 

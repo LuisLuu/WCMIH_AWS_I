@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { createWorkflowTrace } from "./workflowTrace.js";
 
 export function formatSSE(event, data) {
   if (
@@ -109,6 +110,10 @@ export async function runGraphStream({
   }
 
   try {
+    await send(
+  "workflow_trace",
+  createWorkflowTrace("routing", { threadId })
+);
     const events = graph.streamEvents(
       {
         taskId: threadId,
@@ -149,6 +154,23 @@ export async function runGraphStream({
         await send("agent_start", {
           agent: event.name
         });
+const specialistByNode = {
+  specialist_node: "general",
+  retrieval_specialist_node: "retrieval",
+  architect_specialist_node: "architect"
+};
+
+if (Object.hasOwn(specialistByNode, event.name)) {
+  await send(
+    "workflow_trace",
+    createWorkflowTrace("specialist_active", {
+      specialist: specialistByNode[event.name],
+      model: null,
+      threadId
+    })
+  );
+}
+
       }
 
       if (event.event === "on_chain_end" && event.name) {
@@ -186,6 +208,14 @@ export async function runGraphStream({
     }
 
     if (awaitingApproval) {
+      await send(
+  "workflow_trace",
+  createWorkflowTrace("awaiting_approval", {
+    specialist: state?.values?.specialist ?? null,
+    model: state?.values?.targetModel ?? null,
+    threadId
+  })
+);
       let approvalPayload = {
         threadId,
         status
@@ -214,9 +244,20 @@ export async function runGraphStream({
       await send("approval_required", approvalPayload);
     }
 
-    await send("done", {
-      status
-    });
+    if (status === "completed") {
+  await send(
+    "workflow_trace",
+    createWorkflowTrace("completed", {
+      specialist: state?.values?.specialist ?? null,
+      model: state?.values?.targetModel ?? null,
+      threadId
+    })
+  );
+}
+
+await send("done", {
+  status
+});
 
     return { status };
   } catch (error) {
