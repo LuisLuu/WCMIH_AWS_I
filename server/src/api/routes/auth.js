@@ -1,10 +1,17 @@
-import express from 'express';
+﻿import express from 'express';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { pool } from '../../config/db.js';
-import verifyToken, { AUTH_COOKIE_NAME } from '../middlewares/auth.js';
+import verifyToken, { AUTH_COOKIE_NAME, getJwtSecret } from '../middlewares/auth.js';
+import { createRateLimiter } from '../middlewares/rateLimit.js';
 
 const router = express.Router();
+
+const authRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.AUTH_RATE_LIMIT_MAX || 30),
+  message: 'Too many authentication attempts. Please try again later.',
+});
 
 const JWT_OPTIONS = {
   algorithm: 'HS256',
@@ -63,7 +70,7 @@ function signUserToken(user) {
       sub: user.id,
       email: user.email,
     },
-    process.env.JWT_SECRET,
+    getJwtSecret(),
     JWT_OPTIONS
   );
 }
@@ -78,7 +85,7 @@ function sanitizeUser(row) {
 }
 
 // POST /api/auth/register
-router.post('/register', async (req, res) => {
+router.post('/register', authRateLimit, async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -112,7 +119,7 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /api/auth/login
-router.post('/login', async (req, res) => {
+router.post('/login', authRateLimit, async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -169,8 +176,8 @@ router.get('/me', verifyToken, async (req, res) => {
   }
 });
 
-// POST /api/auth/demo-token (env-gated for local/dev demo)
-router.post('/demo-token', async (req, res) => {
+// POST /api/auth/demo-token (strictly disabled in production unless explicitly opted in)
+router.post('/demo-token', authRateLimit, async (req, res) => {
   const isDemoEnabled =
     process.env.NODE_ENV !== 'production' || process.env.ENABLE_DEMO_AUTH === 'true';
 
@@ -199,14 +206,15 @@ router.post('/demo-token', async (req, res) => {
       return res.status(400).json({ error: 'Unsupported demo account' });
     }
 
-    const defaultDemoHash = hashPassword('DemoPass123!');
+    // Generate a random non-guessable password hash instead of a hardcoded credential
+    const randomDemoHash = hashPassword(crypto.randomBytes(32).toString('hex'));
     const result = await pool.query(
       `INSERT INTO users (id, email, password_hash, daily_token_limit)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (email) DO UPDATE
          SET password_hash = COALESCE(users.password_hash, EXCLUDED.password_hash)
        RETURNING id, email, daily_token_limit, created_at`,
-      [demoSpec.id, requestedEmail, defaultDemoHash, demoSpec.daily_token_limit]
+      [demoSpec.id, requestedEmail, randomDemoHash, demoSpec.daily_token_limit]
     );
 
     const user = sanitizeUser(result.rows[0]);

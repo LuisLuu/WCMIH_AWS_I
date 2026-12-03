@@ -25,11 +25,7 @@ function AuthenticatedWorkspace({ health }) {
 
   // Key Ring state
   const [providers, setProviders] = useState([]);
-  const [keyProvider, setKeyProvider] = useState("gemini");
-  const [keyValue, setKeyValue] = useState("");
-  const [keyMsg, setKeyMsg] = useState("");
-  const [keyError, setKeyError] = useState("");
-  const [keyProvider, setKeyProvider] = useState('openai');
+  const [keyProvider, setKeyProvider] = useState('gemini');
   const [keyValue, setKeyValue] = useState('');
   const [keyMsg, setKeyMsg] = useState('');
   const [keyError, setKeyError] = useState('');
@@ -304,13 +300,16 @@ function AuthenticatedWorkspace({ health }) {
               onSubmit={handleSaveKey}
               className="mt-5 flex flex-wrap gap-2.5"
             >
-              <input
-                type="text"
+              <select
                 value={keyProvider}
                 onChange={(e) => setKeyProvider(e.target.value)}
-                placeholder="Provider (openai, anthropic, gemini)"
-                className="w-48 rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
-              />
+                aria-label="API key provider"
+                className="w-48 cursor-pointer rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
+              >
+                <option value="gemini">Gemini</option>
+                <option value="groq">Groq</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
               <input
                 type="password"
                 value={keyValue}
@@ -384,32 +383,6 @@ export default function App() {
       .catch(() => setHealth('Offline (Cannot reach API)'));
   }, []);
 
-                <form
-                  onSubmit={handleSaveKey}
-                  style={{ display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" }}
-                >
-                  <select
-                    value={keyProvider}
-                    onChange={(e) => setKeyProvider(e.target.value)}
-                    aria-label="API key provider"
-                    style={{ ...ui.input, width: 220 }}
-                  >
-                    <option value="gemini">Gemini</option>
-                    <option value="groq">Groq</option>
-                    <option value="openrouter">OpenRouter</option>
-                  </select>
-                  <input
-                    type="password"
-                    value={keyValue}
-                    onChange={(e) => setKeyValue(e.target.value)}
-                    placeholder="API Key"
-                    autoComplete="off"
-                    style={{ ...ui.input, flex: 1, minWidth: 220 }}
-                  />
-                  <button type="submit" style={ui.primaryBtn}>
-                    Save Key
-                  </button>
-                </form>
   if (!authChecked) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#F6F4FB] text-sm text-[#6B708C]">
