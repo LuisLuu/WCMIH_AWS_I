@@ -101,7 +101,7 @@ try {
       payload.iv &&
       payload.data &&
       payload.tag &&
-      payload.version === 1
+      payload.version === 2
     )
   );
 
@@ -203,7 +203,7 @@ try {
     finalList.body.providers.length === 0
   );
 
-  console.log(`\nSUCCESS: ${passed}/10 tests passed`);
+  console.log(`\nSUCCESS: ${passed}/11 tests passed`);
 } catch (error) {
   console.error("FAIL:", error.message);
   process.exitCode = 1;

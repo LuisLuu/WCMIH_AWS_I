@@ -3,6 +3,7 @@ import path from 'node:path';
 import multer from 'multer';
 import { pool } from '../../config/db.js';
 import { ingestDocument } from '../../db/vector/ingestionPipeline.js';
+import { deleteOriginalFile } from '../../services/s3.js';
 
 const router = express.Router();
 
@@ -128,12 +129,21 @@ router.get('/documents', async (req, res, next) => {
       `SELECT 
          file_name,
          source_type,
-         (ARRAY_AGG(id ORDER BY created_at ASC))[1] AS id,
+         COALESCE(
+           document_id,
+           (ARRAY_AGG(id ORDER BY created_at ASC))[1]
+         ) AS id,
+         (ARRAY_AGG(storage_mode) FILTER (
+           WHERE storage_key IS NOT NULL
+         ))[1] AS storage_mode,
+         (ARRAY_AGG(storage_key) FILTER (
+           WHERE storage_key IS NOT NULL
+         ))[1] AS storage_key,
          COUNT(*)::int AS chunk_count,
          MIN(created_at) AS created_at
        FROM document_memories
        WHERE user_id = $1
-       GROUP BY file_name, source_type
+       GROUP BY file_name, source_type, document_id
        ORDER BY created_at DESC;`,
       [userId]
     );
@@ -159,33 +169,58 @@ router.delete('/documents/:id', async (req, res, next) => {
 
     const { id } = req.params;
     let deleteResult;
+    let deleteSql;
+    let deleteParams;
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    let targetRows = [];
 
     if (isUuid) {
       const targetQuery = await pool.query(
-        `SELECT file_name FROM document_memories WHERE id = $1 AND user_id = $2 LIMIT 1;`,
-        [id, userId]
+        `SELECT document_id, file_name, source_type, storage_mode, storage_key
+         FROM document_memories
+         WHERE user_id = $1 AND (document_id = $2 OR id = $2)
+         ORDER BY created_at ASC;`,
+        [userId, id]
       );
 
-      if (targetQuery.rows.length > 0) {
-        const targetFileName = targetQuery.rows[0].file_name;
-        deleteResult = await pool.query(
-          `DELETE FROM document_memories WHERE file_name = $1 AND user_id = $2;`,
-          [targetFileName, userId]
-        );
-      } else {
-        deleteResult = await pool.query(
-          `DELETE FROM document_memories WHERE id = $1 AND user_id = $2;`,
-          [id, userId]
-        );
+      targetRows = targetQuery.rows;
+      if (targetRows.length === 0) {
+        return res.status(404).json({ error: 'Document not found or unauthorized' });
       }
+
+      const target = targetRows[0];
+      deleteSql = target.document_id
+        ? `DELETE FROM document_memories
+           WHERE document_id = $1 AND user_id = $2;`
+        : `DELETE FROM document_memories
+           WHERE file_name = $1 AND source_type = $2
+             AND document_id IS NULL AND user_id = $3;`;
+      deleteParams = target.document_id
+        ? [target.document_id, userId]
+        : [target.file_name, target.source_type, userId];
     } else {
-      deleteResult = await pool.query(
-        `DELETE FROM document_memories WHERE file_name = $1 AND user_id = $2;`,
+      const targetQuery = await pool.query(
+        `SELECT DISTINCT storage_mode, storage_key
+         FROM document_memories
+         WHERE file_name = $1 AND user_id = $2 AND storage_key IS NOT NULL;`,
         [id, userId]
       );
+      targetRows = targetQuery.rows;
+      deleteSql = `DELETE FROM document_memories
+                   WHERE file_name = $1 AND user_id = $2;`;
+      deleteParams = [id, userId];
     }
 
+    const storedFiles = new Map(
+      targetRows
+        .filter((row) => row.storage_key && row.storage_mode)
+        .map((row) => [row.storage_key, row.storage_mode])
+    );
+    for (const [storageKey, storageMode] of storedFiles) {
+      await deleteOriginalFile(storageKey, storageMode);
+    }
+
+    deleteResult = await pool.query(deleteSql, deleteParams);
     if (deleteResult.rowCount === 0) {
       return res.status(404).json({ error: 'Document not found or unauthorized' });
     }

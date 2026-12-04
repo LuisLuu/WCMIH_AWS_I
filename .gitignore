@@ -2,6 +2,8 @@ node_modules/
 backend/node_modules/
 .env
 backend/.env
+.storage/
+server/storage/
 .DS_Store
 # Frontend build output
 client/dist/

@@ -1,8 +1,9 @@
 
 import { pool } from "../config/db.js";
 import keyRingCrypto from "./keyRingCrypto.cjs";
+import { decrypt, encrypt, getKmsMode } from "./kms.js";
 
-const { encryptApiKey, decryptApiKey } = keyRingCrypto;
+const { decryptApiKey } = keyRingCrypto;
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -43,10 +44,9 @@ export async function saveApiKey(userId, provider, apiKey) {
     throw new Error("INVALID_API_KEY");
   }
 
-  const encrypted = encryptApiKey(
+  const encrypted = await encrypt(
     apiKey,
-    userId,
-    name
+    { userId, provider: name }
   );
 
   const result = await pool.query(
@@ -127,7 +127,31 @@ export async function getDecryptedApiKey(userId, provider) {
     return null;
   }
 
-  return decryptApiKey(encrypted, userId, name);
+  const context = { userId, provider: name };
+  const plaintext = encrypted.version === 1
+    ? decryptApiKey(encrypted, userId, name)
+    : await decrypt(encrypted, context);
+
+  if (
+    getKmsMode() === "aws" &&
+    (encrypted.version === 1 || encrypted.mode === "local")
+  ) {
+    const rewrapped = await encrypt(plaintext, context);
+    await pool.query(
+      `UPDATE users
+       SET kms_encrypted_keys = jsonb_set(
+         COALESCE(kms_encrypted_keys, '{}'::jsonb),
+         ARRAY[$2]::text[],
+         $3::jsonb,
+         true
+       ),
+       updated_at = NOW()
+       WHERE id = $1 AND kms_encrypted_keys -> $2 = $4::jsonb`,
+      [userId, name, JSON.stringify(rewrapped), JSON.stringify(encrypted)]
+    );
+  }
+
+  return plaintext;
 }
 
 export async function resolveApiKey(

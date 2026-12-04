@@ -8,7 +8,7 @@ export async function getGoogleEmbeddings(userId, taskType) {
     userId,
     "gemini",
     process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY,
-    ["google"]
+    ["google", "gemini_api_key"]
   );
 
   if (!apiKey) {
