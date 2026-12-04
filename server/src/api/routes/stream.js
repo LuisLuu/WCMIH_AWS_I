@@ -3,6 +3,7 @@ import {
   formatStreamError,
   isAbortError
 } from "../../streaming/streamErrorFormatter.js";
+import { withFailoverEventHandler } from "../../services/modelExecutionGuard.js";
 import { getGraphRuntime } from "../../agents/graphRuntime.js";
 import {
   runGraphStream,
@@ -295,6 +296,9 @@ router.post("/stream", async (req, res) => {
       if (event === "token" && typeof data?.content === "string") {
         assistantBuffer += data.content;
         if (data.agent) assistantAgent = data.agent;
+      } else if (event === "failover") {
+        assistantBuffer = "";
+        assistantAgent = "specialist";
       }
       if (!sendSSE(res, event, data)) {
         controller.abort();
@@ -312,19 +316,22 @@ router.post("/stream", async (req, res) => {
       : await (async () => {
           const { graph } = await getGraphRuntime();
 
-          return runGraphStream({
-            graph,
-            prompt,
-            userId,
-            threadId: sessionId,
-            signal: controller.signal,
-            send,
-            onApprovalRequired: (details) =>
-              createPendingActionRecord({
-                userId,
-                ...details
-              })
-          });
+          return withFailoverEventHandler(
+            (event) => send("failover", event),
+            () => runGraphStream({
+              graph,
+              prompt,
+              userId,
+              threadId: sessionId,
+              signal: controller.signal,
+              send,
+              onApprovalRequired: (details) =>
+                createPendingActionRecord({
+                  userId,
+                  ...details
+                })
+            })
+          );
         })();
 
     if (result.status === "completed" && assistantBuffer.trim()) {

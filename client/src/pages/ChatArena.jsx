@@ -183,6 +183,12 @@ export default function ChatArena() {
 
           setEvents((prev) => [...prev, { event, data }]);
 
+          if (event === 'failover') {
+            accumulated = '';
+            assistantAgent = 'specialist';
+            setStreamingText('');
+          }
+
           if (event === 'token') {
             accumulated += data.content || '';
             if (data.agent) assistantAgent = data.agent;

@@ -96,6 +96,50 @@ check("Done event emitted", legacyReceived.at(-1).event, "done");
 
 check("Done status correct", legacyReceived.at(-1).data.status, "completed");
 
+const routingTokenEvents = [];
+const graphWithSupervisorOutput = {
+  async *streamEvents() {
+    yield { event: "on_chain_start", name: "supervisor_node" };
+    yield {
+      event: "on_chat_model_stream",
+      metadata: { langgraph_node: "supervisor_node" },
+      data: { chunk: { content: '{"mode":"DIRECT",' } }
+    };
+    yield {
+      event: "on_chat_model_stream",
+      data: { chunk: { content: '"targetModel":"free"}' } }
+    };
+    yield { event: "on_chain_end", name: "supervisor_node" };
+    yield { event: "on_chain_start", name: "specialist_node" };
+    yield {
+      event: "on_chat_model_stream",
+      data: { chunk: { content: "User-facing answer" } }
+    };
+    yield { event: "on_chain_end", name: "specialist_node" };
+  },
+  async getState() {
+    return {
+      next: [],
+      values: { output: "User-facing answer", specialist: "general" }
+    };
+  }
+};
+
+await runGraphStream({
+  graph: graphWithSupervisorOutput,
+  prompt: "Hello Project V",
+  threadId: "wcm53-supervisor-output",
+  send: async (event, data) => {
+    if (event === "token") routingTokenEvents.push(data.content);
+  }
+});
+
+check(
+  "Supervisor structured output is never sent as chat tokens",
+  routingTokenEvents,
+  ["User-facing answer"]
+);
+
 const approvalEvents = [];
 
 const approval = await runGraphStream({
@@ -137,4 +181,4 @@ const cancelled = await runGraphStream({
 
 check("Aborted stream cancelled", cancelled.status, "cancelled");
 
-console.log(`SUCCESS: ${passed}/15 WCM-39 service tests passed`);
+console.log(`SUCCESS: ${passed}/16 WCM-39 service tests passed`);
