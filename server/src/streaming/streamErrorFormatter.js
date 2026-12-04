@@ -106,6 +106,22 @@ export function getStreamErrorDiagnostics(error) {
   return diagnostics;
 }
 
+export function formatFailoverEvent(error, fromProvider, toProvider) {
+  const rateLimit = findRateLimit(error);
+  const providerError = findProviderError(error);
+  const status = rateLimit
+    ? 429
+    : providerError?.status;
+
+  return {
+    fromProvider,
+    toProvider,
+    reason: status === 429 ? "rate_limit" : "provider_unavailable",
+    status: Number.isInteger(status) ? status : null,
+    retrying: true
+  };
+}
+
 export function isAbortError(error, signal) {
   return Boolean(
     signal?.aborted ||

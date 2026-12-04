@@ -3,6 +3,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import { SimpleChatModel } from "@langchain/core/language_models/chat_models";
 import { getDecryptedApiKey } from "../services/keyRingService.js";
 import { logModelUsage } from "../services/telemetryService.js";
+import { executeWithProviderFailover } from "../services/modelExecutionGuard.js";
 
 export const LIVE_PROVIDER_MODELS = Object.freeze({
   groq: "openai/gpt-oss-20b",
@@ -95,18 +96,6 @@ async function getConfiguredModels(userId) {
   return configured;
 }
 
-function withProviderFallbacks(configured) {
-  const [primary, ...fallbacks] = configured;
-  return {
-    ...primary,
-    model: fallbacks.length
-      ? primary.model.withFallbacks({
-          fallbacks: fallbacks.map(({ model }) => model)
-        })
-      : primary.model
-  };
-}
-
 export function extractProviderUsage(response) {
   const usage = response?.usage_metadata ??
     response?.response_metadata?.tokenUsage ??
@@ -152,6 +141,34 @@ export async function collectModelStream(model, messages) {
     }
   }
   return { content, usageResponse };
+}
+
+export async function executeModelWithFailover({
+  userId,
+  execute
+}) {
+  if (typeof execute !== "function") {
+    throw new Error("INVALID_MODEL_EXECUTION");
+  }
+
+  const configured = process.env.MOCK_AGENTS === "true"
+    ? [{
+        provider: "mock",
+        modelName: "mock-model",
+        model: new MockDriver({})
+      }]
+    : await getConfiguredModels(userId);
+
+  const { provider, value } = await executeWithProviderFailover({
+    providers: configured,
+    execute
+  });
+
+  return {
+    ...value,
+    provider: provider.provider,
+    modelName: provider.modelName
+  };
 }
 
 export async function recordProviderUsage({
@@ -244,7 +261,7 @@ export async function getModelAdapter({ userId } = {}) {
     };
   }
 
-  return withProviderFallbacks(await getConfiguredModels(userId));
+  return (await getConfiguredModels(userId))[0];
 }
 
 export async function getSupervisorModel({ userId } = {}) {

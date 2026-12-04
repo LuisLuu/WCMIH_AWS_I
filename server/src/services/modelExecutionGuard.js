@@ -1,10 +1,82 @@
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   reserveQuota,
   releaseQuota
 } from "./quotaGuard.js";
 
 import { logModelUsage } from "./telemetryService.js";
+import { formatFailoverEvent } from "../streaming/streamErrorFormatter.js";
+
+const failoverEventContext = new AsyncLocalStorage();
+
+export function withFailoverEventHandler(handler, operation) {
+  if (typeof handler !== "function" || typeof operation !== "function") {
+    throw new Error("INVALID_FAILOVER_EVENT_CONTEXT");
+  }
+  return failoverEventContext.run(handler, operation);
+}
+
+function getProviderError(error) {
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const status = Number(
+      current.status ?? current.statusCode ?? current.response?.status
+    );
+    const code = String(current.code ?? "").toUpperCase();
+    if (
+      (Number.isInteger(status) && [408, 425, 429].includes(status)) ||
+      (Number.isInteger(status) && status >= 500 && status <= 599) ||
+      /RATE_LIMIT|RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN/.test(code)
+    ) {
+      return { status: Number.isInteger(status) ? status : null, code };
+    }
+
+    current = current.cause;
+  }
+
+  return null;
+}
+
+export async function executeWithProviderFailover({
+  providers,
+  execute
+}) {
+  if (!Array.isArray(providers) || providers.length === 0 ||
+      typeof execute !== "function") {
+    throw new Error("INVALID_PROVIDER_FAILOVER_REQUEST");
+  }
+
+  for (let index = 0; index < providers.length; index++) {
+    const provider = providers[index];
+    try {
+      return {
+        provider,
+        value: await execute(provider)
+      };
+    } catch (error) {
+      const failure = getProviderError(error);
+      const nextProvider = providers[index + 1];
+      if (!failure || !nextProvider) throw error;
+
+      const handler = failoverEventContext.getStore();
+      if (handler) {
+        await handler(formatFailoverEvent(
+          error,
+          provider.provider,
+          nextProvider.provider
+        ));
+      }
+    }
+  }
+
+  throw new Error("PROVIDER_FAILOVER_EXHAUSTED");
+}
 
 export async function executeGuardedMock({
   userId,

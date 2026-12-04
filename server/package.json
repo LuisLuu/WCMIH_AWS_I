@@ -8,6 +8,7 @@
     "dev": "node --watch index.js",
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:wcm52": "node test-wcm52-models.mjs",
+    "test:wcm53": "node test-wcm53-failover.mjs",
     "test:wcm44": "node test-wcm44-sessions.mjs",
     "db:migrate": "node src/db/migrate.js",
     "db:seed": "node src/db/seed.js"

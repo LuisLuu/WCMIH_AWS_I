@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
-  getModelAdapter,
+  executeModelWithFailover,
   recordProviderUsage
 } from '../../config/models.js';
 import { embedQuery } from '../../config/embeddings.js';
@@ -29,6 +29,8 @@ import {
 // ---------------------------------------------------------------------------
 // System prompt
 // ---------------------------------------------------------------------------
+const MAX_RETRIEVAL_CHUNKS = 4;
+
 const SYSTEM_PROMPT = `You are an Enterprise Knowledge Retrieval Specialist. \
 You have access to a Vector Knowledge Vault containing SAP architecture docs, \
 AWS runbooks, and company policies. Answer questions using ONLY the provided \
@@ -48,7 +50,7 @@ document was found.`;
  * Schema:
  *   - query       {string}           Natural-language question or keyword string
  *   - source_type {string?}          Optional filter (e.g. 'SAP_ARCHITECTURE')
- *   - limit       {number, default=5} Max results to retrieve
+ *   - limit       {number, default=4} Max results to retrieve
  */
 const vectorVaultSearchTool = tool(
   async ({ query, source_type, limit }) => {
@@ -92,8 +94,10 @@ const vectorVaultSearchTool = tool(
       limit: z
         .number()
         .int()
-        .default(5)
-        .describe('Maximum number of document chunks to return (default: 5)'),
+        .min(1)
+        .max(MAX_RETRIEVAL_CHUNKS)
+        .default(MAX_RETRIEVAL_CHUNKS)
+        .describe('Maximum number of document chunks to return (default: 4)'),
     }),
   }
 );
@@ -117,20 +121,29 @@ const vectorVaultSearchTool = tool(
  * @returns {Promise<{ answer: string, sources: string[], rawChunks: object[] }>}
  */
 export async function invokeRetrievalAgent(userQuery, options = {}) {
-  const { sourceType = null, userId = null, sessionId = null, limit = 5 } = options;
+  const {
+    sourceType = null,
+    userId = null,
+    sessionId = null,
+    limit = MAX_RETRIEVAL_CHUNKS
+  } = options;
+  const topK = Math.min(
+    MAX_RETRIEVAL_CHUNKS,
+    Math.max(1, Number.isSafeInteger(limit) ? limit : MAX_RETRIEVAL_CHUNKS)
+  );
 
   const queryEmbedding = await embedQuery(userQuery, { userId });
 
   const fileName = extractFileNameReference(userQuery);
   let rawChunks = await searchKnowledgeVault(queryEmbedding, {
-    limit,
+    limit: topK,
     userId,
     sourceType,
     fileName
   });
   if (rawChunks.length === 0 && fileName) {
     rawChunks = await searchKnowledgeVault(queryEmbedding, {
-      limit,
+      limit: topK,
       userId,
       sourceType
     });
@@ -162,8 +175,6 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   }
 
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
-  const { model, provider, modelName } = await getModelAdapter({ userId });
-
   const messages = [
     new SystemMessage(SYSTEM_PROMPT),
     new HumanMessage(
@@ -172,8 +183,15 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     ),
   ];
 
-  const { content: answer, usageResponse } =
-    await collectModelStream(model, messages);
+  const {
+    content: answer,
+    usageResponse,
+    provider,
+    modelName
+  } = await executeModelWithFailover({
+    userId,
+    execute: async ({ model }) => collectModelStream(model, messages)
+  });
   if (userId && provider !== "mock") {
     await recordProviderUsage({
       response: usageResponse,

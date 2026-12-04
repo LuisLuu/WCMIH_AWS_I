@@ -10,7 +10,7 @@ import { MemorySaver } from "@langchain/langgraph";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import {
   collectModelStream,
-  getModelAdapter,
+  executeModelWithFailover,
   recordProviderUsage
 } from "../config/models.js";
 import { routeIntent } from "./supervisor.js";
@@ -119,16 +119,22 @@ async function specialistNode(state) {
   if (process.env.MOCK_AGENTS === "true") {
     output = `MOCK SPECIALIST RESULT: ${state.prompt}`;
   } else {
-    const { model, provider, modelName } = await getModelAdapter({
-      userId: state.userId
-    });
-    const { content, usageResponse } = await collectModelStream(model, [
+    const messages = [
       new SystemMessage(
         `You are the ${specialist} specialist. Give a clear, accurate answer. ` +
         "Do not claim to have performed actions that you have not performed."
       ),
       new HumanMessage(state.prompt)
-    ]);
+    ];
+    const {
+      content,
+      usageResponse,
+      provider,
+      modelName
+    } = await executeModelWithFailover({
+      userId: state.userId,
+      execute: async ({ model }) => collectModelStream(model, messages)
+    });
 
     if (!content.trim()) {
       throw new Error("SPECIALIST_RETURNED_EMPTY_RESPONSE");

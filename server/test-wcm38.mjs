@@ -2,6 +2,8 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { invokeRetrievalAgent } from './src/agents/graph.js';
 
+process.env.MOCK_AGENTS = 'true';
+
 console.log('🔍 Testing WCM-38 RAG Agent...\n');
 
 const result = await invokeRetrievalAgent(

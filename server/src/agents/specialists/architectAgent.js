@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
-  getModelAdapter,
+  executeModelWithFailover,
   recordProviderUsage
 } from '../../config/models.js';
 
@@ -55,17 +55,20 @@ const architectureAuditTool = tool(
  * @returns {Promise<{ answer: string, specialist: string, riskLevel: string, steps: string[] }>}
  */
 export async function invokeArchitectAgent(prompt, options = {}) {
-  const { model, provider, modelName } = await getModelAdapter({
-    userId: options.userId
-  });
-
   const messages = [
     new SystemMessage(SYSTEM_PROMPT),
     new HumanMessage(`Architecture Task Analysis:\n\n${prompt}`)
   ];
 
-  const { content: answer, usageResponse } =
-    await collectModelStream(model, messages);
+  const {
+    content: answer,
+    usageResponse,
+    provider,
+    modelName
+  } = await executeModelWithFailover({
+    userId: options.userId,
+    execute: async ({ model }) => collectModelStream(model, messages)
+  });
   if (options.userId && provider !== "mock") {
     await recordProviderUsage({
       response: usageResponse,

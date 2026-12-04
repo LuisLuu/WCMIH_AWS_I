@@ -1,6 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { createWorkflowTrace } from "./workflowTrace.js";
 
+const specialistByNode = {
+  specialist_node: "general",
+  retrieval_specialist_node: "retrieval",
+  architect_specialist_node: "architect"
+};
+
 export function formatSSE(event, data) {
   if (
     typeof event !== "string" ||
@@ -135,14 +141,21 @@ export async function runGraphStream({
     );
 
     let emittedToken = false;
+    let activeGraphNode = null;
 
     for await (const event of events) {
       signal?.throwIfAborted();
 
       if (event.event === "on_chat_model_stream") {
         const content = event.data?.chunk?.content;
+        const graphNode = event.metadata?.langgraph_node ??
+          activeGraphNode;
 
-        if (typeof content === "string" && content) {
+        if (
+          graphNode !== "supervisor_node" &&
+          typeof content === "string" &&
+          content
+        ) {
           emittedToken = true;
           await send("token", {
             content
@@ -151,25 +164,25 @@ export async function runGraphStream({
       }
 
       if (event.event === "on_chain_start" && event.name) {
+        if (event.name === "supervisor_node" ||
+            Object.hasOwn(specialistByNode, event.name)) {
+          activeGraphNode = event.name;
+        }
+
         await send("agent_start", {
           agent: event.name
         });
-const specialistByNode = {
-  specialist_node: "general",
-  retrieval_specialist_node: "retrieval",
-  architect_specialist_node: "architect"
-};
 
-if (Object.hasOwn(specialistByNode, event.name)) {
-  await send(
-    "workflow_trace",
-    createWorkflowTrace("specialist_active", {
-      specialist: specialistByNode[event.name],
-      model: null,
-      threadId
-    })
-  );
-}
+        if (Object.hasOwn(specialistByNode, event.name)) {
+          await send(
+            "workflow_trace",
+            createWorkflowTrace("specialist_active", {
+              specialist: specialistByNode[event.name],
+              model: null,
+              threadId
+            })
+          );
+        }
 
       }
 
@@ -177,6 +190,9 @@ if (Object.hasOwn(specialistByNode, event.name)) {
         await send("agent_end", {
           agent: event.name
         });
+        if (event.name === activeGraphNode) {
+          activeGraphNode = null;
+        }
       }
     }
 

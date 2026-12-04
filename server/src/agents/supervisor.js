@@ -1,8 +1,9 @@
 
 import { z } from "zod";
+import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
 import {
   LIVE_PROVIDER_MODELS,
-  getSupervisorModel,
+  executeModelWithFailover,
   recordProviderUsage
 } from "../config/models.js";
 
@@ -19,6 +20,13 @@ export const escalationSchema = z.object({
     "architect"
   ]).default("general"),
   steps: z.array(z.string().min(1)).max(8)
+}).strict();
+
+const SAFE_ESCALATION_DECISION = Object.freeze({
+  mode: "ESCALATE",
+  targetModel: "premium",
+  specialist: "general",
+  steps: ["Review the request and determine a safe response"]
 });
 
 
@@ -114,51 +122,115 @@ export async function routeIntent(
     throw new Error("Valid taskId is required");
   }
 
-  const supervisorModel =
-    model ?? await getSupervisorModel({ userId });
-
-  if (!supervisorModel) {
+  if (!model && process.env.MOCK_AGENTS === "true") {
     return mockRoute(prompt, taskId);
   }
 
-  // Fail closed if structured routing cannot be performed.
-  // Do not silently switch to keyword-based routing
-  // after a real provider failure.
-  const modelInstance = supervisorModel.model ?? supervisorModel;
-  if (typeof modelInstance.withStructuredOutput !== "function") {
-    throw new Error(
-      "Supervisor model does not support structured output"
+  const messages = [
+    new SystemMessage(SYSTEM_PROMPT),
+    new HumanMessage(prompt)
+  ];
+  const executeForModel = async (modelInstance) => {
+    if (typeof modelInstance.withStructuredOutput !== "function") {
+      throw new Error("Supervisor model does not support structured output");
+    }
+
+    const structuredModel = modelInstance.withStructuredOutput(
+      escalationSchema,
+      { includeRaw: true }
     );
+
+    let response;
+    let decision;
+    const usageResponses = [];
+    try {
+      response = await structuredModel.invoke(messages);
+      if (response?.raw) usageResponses.push(response.raw);
+      const parsed = response?.parsed ?? response;
+      const result = escalationSchema.safeParse(parsed);
+      if (result.success) {
+        decision = result.data;
+      }
+    } catch (error) {
+      if (error?.name !== "OutputParserException" &&
+          error?.name !== "ZodError") {
+        throw error;
+      }
+      response = {
+        raw: error.llmOutput ?? error.output ?? error.message
+      };
+    }
+
+    if (!decision) {
+      const invalidOutput = response?.raw?.content ??
+        response?.raw?.text ??
+        response?.raw ??
+        response?.parsed ??
+        response;
+      const repairResponse = await modelInstance.invoke([
+        ...messages,
+        new AIMessage(
+          typeof invalidOutput === "string"
+            ? invalidOutput
+            : JSON.stringify(invalidOutput)
+        ),
+        new HumanMessage(
+          "Repair your previous response exactly once. Return only valid JSON with keys mode, targetModel, specialist, and steps. " +
+          "mode must be DIRECT or ESCALATE; targetModel must be free or premium; specialist must be general, coding, database, retrieval, infrastructure, or architect; steps must contain at most 8 non-empty strings."
+        )
+      ]);
+      const repairedText = typeof repairResponse?.content === "string"
+        ? repairResponse.content
+        : JSON.stringify(repairResponse);
+      usageResponses.push(repairResponse);
+      let repaired;
+      try {
+        repaired = JSON.parse(
+          repairedText.replace(/^```(?:json)?\s*|\s*```$/gi, "").trim()
+        );
+      } catch {
+        repaired = null;
+      }
+      const repairedResult = escalationSchema.safeParse(repaired);
+      if (!repairedResult.success) {
+        decision = SAFE_ESCALATION_DECISION;
+      } else {
+        decision = repairedResult.data;
+      }
+    }
+    return { decision, response, usageResponses };
+  };
+
+  let result;
+  if (model) {
+    result = await executeForModel(model.model ?? model);
+  } else {
+    result = await executeModelWithFailover({
+      userId,
+      execute: ({ model: providerModel }) => executeForModel(providerModel)
+    });
   }
 
-  const structuredModel =
-    modelInstance.withStructuredOutput(escalationSchema, {
-      includeRaw: true
-    });
+  const { decision, response } = result;
+  const provider = result.provider ?? model?.provider;
+  const modelName = result.modelName ?? model?.modelName;
 
-  const response = await structuredModel.invoke([
-    {
-      role: "system",
-      content: SYSTEM_PROMPT
-    },
-    {
-      role: "user",
-      content: prompt
+  if (userId && provider && provider !== "mock") {
+    const usageResponses = result.usageResponses?.length
+      ? result.usageResponses
+      : response?.raw
+        ? [response.raw]
+        : [];
+    for (const usageResponse of usageResponses) {
+      await recordProviderUsage({
+        response: usageResponse,
+        provider,
+        modelName,
+        userId,
+        sessionId: taskId,
+        agentId: "supervisor"
+      });
     }
-  ]);
-
-  const raw = response?.parsed ?? response;
-  const decision = escalationSchema.parse(raw);
-
-  if (userId && supervisorModel.provider && response?.raw) {
-    await recordProviderUsage({
-      response: response.raw,
-      provider: supervisorModel.provider,
-      modelName: supervisorModel.modelName,
-      userId,
-      sessionId: taskId,
-      agentId: "supervisor"
-    });
   }
 
   if (decision.mode === "DIRECT") {
@@ -177,11 +249,11 @@ export async function routeIntent(
     );
   }
 
-return {
-  taskId,
-  mode: "ESCALATE",
-  targetModel: "premium",
-  specialist: decision.specialist,
-  steps: decision.steps
-};
+  return {
+    taskId,
+    mode: "ESCALATE",
+    targetModel: "premium",
+    specialist: decision.specialist,
+    steps: decision.steps
+  };
 }

@@ -235,6 +235,14 @@ export default function WCM31Stream({ isAuthenticated }) {
 
           setEvents((prev) => [...prev, { event, data }]);
 
+          if (event === "failover") {
+            setOutput("");
+            setMessages((prev) => {
+              const last = prev.at(-1);
+              return last?.role === "assistant" ? prev.slice(0, -1) : prev;
+            });
+          }
+
           if (event === "token") {
             setOutput((prev) => prev + (data.content || ""));
             setMessages((prev) => {
