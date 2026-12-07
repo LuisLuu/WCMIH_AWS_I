@@ -1,0 +1,332 @@
+﻿import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Building2, ChevronDown, RefreshCw, Terminal } from 'lucide-react';
+import { apiRequest } from '../services/api.js';
+
+const PROVIDER_META = {
+  gemini: {
+    label: 'Gemini',
+    fillClass: 'bg-[#5B9BF8]',
+    dotClass: 'bg-[#5B9BF8]',
+  },
+  groq: {
+    label: 'Groq',
+    fillClass: 'bg-[#8E7CE6]',
+    dotClass: 'bg-[#8E7CE6]',
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    fillClass: 'bg-[#F2A359]',
+    dotClass: 'bg-[#F2A359]',
+  },
+};
+
+const DISPLAY_ORDER = ['gemini', 'groq', 'openrouter'];
+
+function formatCompact(num) {
+  const n = Number(num || 0);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function pressureBarColor(status) {
+  if (status === 'throttled' || status === 'critical') return 'bg-[#D95360]';
+  if (status === 'warning') return 'bg-[#E69F24]';
+  return 'bg-[#36A281]';
+}
+
+function sourceBadgeLabel(source) {
+  if (source === 'live_headers') return 'live';
+  if (source === 'throttled_429') return '429';
+  return 'ledger';
+}
+
+export default function ProviderUsageBar({
+  apiHealth,
+  progressionStyle = 'terminal',
+  onChangeProgressionStyle,
+  onOpenMonitoring,
+  refreshKey = 0,
+}) {
+  const [summary, setSummary] = useState(null);
+  const [savedProviders, setSavedProviders] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  const isHealthy = String(apiHealth || '').startsWith('OK');
+
+  const fetchMetrics = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [summaryRes, keysRes] = await Promise.allSettled([
+        apiRequest('/api/telemetry/summary'),
+        apiRequest('/api/keys'),
+      ]);
+
+      if (summaryRes.status === 'fulfilled') {
+        setSummary(summaryRes.value);
+      }
+      if (keysRes.status === 'fulfilled') {
+        const list = (keysRes.value?.providers || []).map((item) =>
+          typeof item === 'string'
+            ? item.toLowerCase()
+            : String(item?.provider || '').toLowerCase()
+        );
+        setSavedProviders(list);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchMetrics();
+  }, [fetchMetrics, refreshKey]);
+
+  const providersByKey = {};
+  for (const item of summary?.providers || []) {
+    providersByKey[String(item.provider || '').toLowerCase()] = item;
+  }
+
+  const dailyLimit = Number(summary?.dailyLimit || 0);
+  const loggedTotal = Number(summary?.totalTokens || 0);
+  const quotaUsed = Number(summary?.quotaUsed || 0);
+
+  const unattributedQuota = Math.max(0, quotaUsed - loggedTotal);
+  const effectiveUsed = Math.max(quotaUsed, loggedTotal);
+  const capacity = Math.max(dailyLimit, effectiveUsed, 1);
+  const remaining = Math.max(0, dailyLimit - effectiveUsed);
+  const usedPercent =
+    dailyLimit > 0 ? Math.min(100, Math.round((effectiveUsed / dailyLimit) * 1000) / 10) : 0;
+
+  const providerRows = DISPLAY_ORDER.map((provider) => {
+    const data = providersByKey[provider] || {
+      provider,
+      tokensToday: 0,
+      requestsToday: 0,
+      pressurePercent: 0,
+      status: 'ok',
+      limitingLabel: '0 req today',
+      source: 'local_ledger',
+    };
+    const tokens = Number(data.tokensToday || 0);
+    const widthPct = (tokens / capacity) * 100;
+    const hasByok =
+      savedProviders.includes(provider) ||
+      (provider === 'gemini' && savedProviders.includes('google'));
+
+    return {
+      provider,
+      tokens,
+      widthPct,
+      hasByok,
+      meta: PROVIDER_META[provider],
+      ...data,
+    };
+  });
+
+  const reservedWidthPct = (unattributedQuota / capacity) * 100;
+  const alertProvider = summary?.alertProvider || null;
+
+  return (
+    <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+      {/* Left: API Health Badge */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span
+          title={apiHealth}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+            isHealthy
+              ? 'border-[#CFECE2] bg-[#EFFAF6] text-[#2A6F5B]'
+              : 'border-[#F3D2D6] bg-[#FFF5F5] text-[#B84752]'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              isHealthy ? 'bg-[#36A281]' : 'bg-[#D95360]'
+            }`}
+          />
+          <span>{isHealthy ? 'API OK' : 'Offline'}</span>
+        </span>
+      </div>
+
+      {/* Center: Slim Apple Storage Bar + Conditional Pressure Pill + Hover Popover */}
+      <div className="group relative hidden max-w-xl flex-1 items-center gap-2 md:flex">
+        <button
+          type="button"
+          onClick={onOpenMonitoring}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full border border-[#E5E1F3] bg-[#FAF9FD] px-3 py-1.5 transition-colors hover:border-[#C7BFEA]"
+        >
+          {/* Uncluttered segmented storage bar (zero text inside slices) */}
+          <div className="flex h-2.5 flex-1 overflow-hidden rounded-full bg-[#EAE7F5]">
+            {providerRows.map((row) =>
+              row.tokens > 0 ? (
+                <div
+                  key={row.provider}
+                  style={{
+                    width: `${row.widthPct}%`,
+                    minWidth: '5px',
+                  }}
+                  className={`${row.meta.fillClass} h-full border-r border-white/80 transition-all duration-300 last:border-r-0`}
+                />
+              ) : null
+            )}
+
+            {unattributedQuota > 0 && (
+              <div
+                style={{
+                  width: `${reservedWidthPct}%`,
+                  minWidth: '4px',
+                }}
+                className="h-full border-r border-white/80 bg-[#C7CDDE] transition-all duration-300"
+              />
+            )}
+          </div>
+
+          {/* Single compact total readout */}
+          <span className="shrink-0 font-mono text-[11px] font-semibold text-[#4B4F6B]">
+            {dailyLimit > 0
+              ? `${formatCompact(effectiveUsed)} / ${formatCompact(dailyLimit)}`
+              : `${formatCompact(effectiveUsed)} tok`}
+          </span>
+        </button>
+
+        {/* Conditional Pressure Alert Pill — ONLY visible when >=80% or 429 throttled */}
+        {alertProvider && (
+          <button
+            type="button"
+            onClick={onOpenMonitoring}
+            title={`${alertProvider.provider}: ${alertProvider.limitingLabel}`}
+            className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+              alertProvider.status === 'throttled' || alertProvider.status === 'critical'
+                ? 'border-[#F3B9C0] bg-[#FFF0F1] text-[#B84752]'
+                : 'border-[#F1CD86] bg-[#FFF8E6] text-[#8A5F16]'
+            }`}
+          >
+            <AlertTriangle className="h-3 w-3 shrink-0" />
+            <span className="capitalize">
+              {PROVIDER_META[alertProvider.provider]?.label || alertProvider.provider}
+            </span>
+            <span className="font-mono">
+              {alertProvider.status === 'throttled'
+                ? '429'
+                : `${Math.round(alertProvider.pressurePercent)}%`}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={fetchMetrics}
+          title="Refresh live telemetry"
+          aria-label="Refresh telemetry"
+          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[#7C809C] transition-colors hover:border-[#E5E1F3] hover:bg-[#FAF9FD] hover:text-[#2B2E45]"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+        </button>
+
+        {/* Progressive-Disclosure Hover Popover (Apple Storage + Native Free-Tier Caps) */}
+        <div className="pointer-events-none absolute left-0 top-full z-30 mt-2 hidden w-[360px] rounded-2xl border border-[#E4E0F2] bg-white p-4 text-xs shadow-xl group-hover:block">
+          {/* Section 1: Unified Daily Token Budget */}
+          <div className="flex items-center justify-between border-b border-[#EFEBF7] pb-2">
+            <div>
+              <div className="font-bold text-[#2B2E45]">Daily Budget (UTC)</div>
+              <div className="text-[10px] text-[#8A8EA8]">
+                {effectiveUsed.toLocaleString()} of {dailyLimit.toLocaleString()} tokens used
+              </div>
+            </div>
+            <span className="rounded-full bg-[#F3F1FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#5A5FA8]">
+              {usedPercent}%
+            </span>
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+            {providerRows.map((row) => (
+              <span key={row.provider} className="inline-flex items-center gap-1 text-[#525672]">
+                <span className={`h-2 w-2 rounded-full ${row.meta.dotClass}`} />
+                <span>{row.meta.label}</span>
+                <span className="font-mono text-[#2B2E45]">{formatCompact(row.tokens)}</span>
+              </span>
+            ))}
+            {unattributedQuota > 0 && (
+              <span className="inline-flex items-center gap-1 text-[#525672]">
+                <span className="h-2 w-2 rounded-full bg-[#C7CDDE]" />
+                <span>Other</span>
+                <span className="font-mono text-[#2B2E45]">
+                  {formatCompact(unattributedQuota)}
+                </span>
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 text-[#2A6F5B]">
+              <span className="h-2 w-2 rounded-full border border-[#DFDAEE] bg-[#EAE7F5]" />
+              <span>Free</span>
+              <span className="font-mono">{formatCompact(remaining)}</span>
+            </span>
+          </div>
+
+          {/* Section 2: Per-Provider Free-Tier Bottleneck Pressure */}
+          <div className="mt-3.5 border-t border-[#EFEBF7] pt-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-bold text-[#2B2E45]">Provider Rate-Limit Pressure</span>
+              <span className="text-[10px] text-[#8A8EA8]">Worst active cap</span>
+            </div>
+
+            <div className="space-y-2.5">
+              {providerRows.map((row) => (
+                <div key={row.provider}>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-semibold text-[#3C405B]">
+                      <span className={`h-2 w-2 rounded-sm ${row.meta.dotClass}`} />
+                      <span>{row.meta.label}</span>
+                      {row.hasByok && (
+                        <span className="rounded bg-[#F0EDFB] px-1 py-0.5 text-[9px] font-semibold text-[#5A5FA8]">
+                          BYOK
+                        </span>
+                      )}
+                      <span className="rounded bg-[#F4F3F8] px-1 py-0.5 font-mono text-[9px] uppercase text-[#7D829C]">
+                        {sourceBadgeLabel(row.source)}
+                      </span>
+                    </span>
+                    <span className="font-mono text-[11px] text-[#555975]">
+                      {row.limitingLabel}
+                    </span>
+                  </div>
+
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFEBF7]">
+                    <div
+                      style={{ width: `${Math.max(row.pressurePercent > 0 ? 4 : 0, row.pressurePercent)}%` }}
+                      className={`h-full rounded-full transition-all duration-300 ${pressureBarColor(row.status)}`}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-3 border-t border-[#EFEBF7] pt-2 text-[10px] text-[#8E92AB]">
+            Click the bar to open full Monitoring & cap breakdown.
+          </div>
+        </div>
+      </div>
+
+      {/* Right: Style Selector */}
+      <div className="relative flex shrink-0 items-center">
+        <span className="pointer-events-none absolute left-2.5 text-[#6A6F8E]">
+          {progressionStyle === 'office' ? (
+            <Building2 className="h-3.5 w-3.5" />
+          ) : (
+            <Terminal className="h-3.5 w-3.5" />
+          )}
+        </span>
+        <select
+          aria-label="Progression pane style"
+          value={progressionStyle}
+          onChange={(e) => onChangeProgressionStyle?.(e.target.value)}
+          className="h-8 cursor-pointer appearance-none rounded-lg border border-[#DFDCEB] bg-white pl-7 pr-7 text-xs font-semibold text-[#3A3E59] transition-colors hover:border-[#C5BCE8] focus:border-[#7B74D6] focus:outline-none"
+        >
+          <option value="terminal">Style: Logs</option>
+          <option value="office">Style: Office</option>
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#7C809C]" />
+      </div>
+    </div>
+  );
+}

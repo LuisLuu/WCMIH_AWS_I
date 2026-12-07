@@ -2,32 +2,49 @@
 import {
   ArrowDownCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
+  Code2,
+  FileText,
+  GripVertical,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
   Send,
   ShieldAlert,
-  Sparkles,
   Square,
-  Terminal,
   XCircle,
 } from 'lucide-react';
 import { API_URL, apiRequest } from '../services/api.js';
 import { useSessions } from '../context/SessionContext.jsx';
+import ProgressionPane from '../components/ProgressionPane.jsx';
 
-const STARTER_PROMPTS = [
+const QUICKSTARTS = [
   {
-    label: 'Direct (Fast Route)',
-    badge: 'Free Tier',
+    label: 'Fast Route',
+    icon: Code2,
     text: 'Tell me a funny pun in English',
   },
   {
-    label: 'Escalate (HITL Pause)',
-    badge: 'Approval Gate',
+    label: 'Escalate (HITL)',
+    icon: ShieldAlert,
     text: 'Deploy our Node.js backend to AWS EC2',
+  },
+  {
+    label: 'Explain Architecture',
+    icon: FileText,
+    text: 'Summarize how multi-provider failover protects free-tier apps',
+  },
+  {
+    label: 'Draft a Script',
+    icon: Code2,
+    text: 'Write a short PowerShell health check script for localhost:3001',
   },
 ];
 
-export default function ChatArena() {
+export default function ChatArena({
+  progressionStyle = 'terminal',
+  onUsageUpdated,
+  onOpenLibrary,
+}) {
   const {
     activeSessionId,
     messages,
@@ -41,17 +58,20 @@ export default function ChatArena() {
   } = useSessions();
 
   const [prompt, setPrompt] = useState('');
+  const [routingMode, setRoutingMode] = useState('auto');
   const [status, setStatus] = useState('idle');
   const [streamingText, setStreamingText] = useState('');
-  const [events, setEvents] = useState([]);
-  const [showTrace, setShowTrace] = useState(false);
+  const [turnTraces, setTurnTraces] = useState([]);
+  const [paneOpen, setPaneOpen] = useState(true);
+  const [chatWidthPct, setChatWidthPct] = useState(60);
   const [error, setError] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
 
   const activeRef = useRef(null);
   const scrollEndRef = useRef(null);
+  const splitContainerRef = useRef(null);
+  const draggingRef = useRef(false);
 
-  // Reset local streaming state only when switching to a genuinely different session
   useEffect(() => {
     if (activeRef.current && activeRef.current.sessionId === activeSessionId) {
       return;
@@ -61,7 +81,7 @@ export default function ChatArena() {
       activeRef.current = null;
     }
     setStreamingText('');
-    setEvents([]);
+    setTurnTraces([]);
     setError('');
     setStatus(pendingApproval ? 'awaiting_approval' : 'idle');
   }, [activeSessionId]);
@@ -82,9 +102,49 @@ export default function ChatArena() {
     };
   }, []);
 
+  useEffect(() => {
+    function onPointerMove(e) {
+      if (!draggingRef.current || !splitContainerRef.current) return;
+      const rect = splitContainerRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const nextPct = ((e.clientX - rect.left) / rect.width) * 100;
+      setChatWidthPct(Math.min(76, Math.max(36, nextPct)));
+    }
+    function onPointerUp() {
+      draggingRef.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    }
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, []);
+
+  function startDragging() {
+    draggingRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }
+
+  function handleClearTraces() {
+    setTurnTraces([]);
+  }
+
+  function updateTurn(turnId, updater) {
+    setTurnTraces((prev) =>
+      prev.map((turn) => (turn.id === turnId ? updater(turn) : turn))
+    );
+  }
+
   async function startStream(overridePrompt) {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || activeRef.current || pendingApproval) return;
+
+    const turnId = `turn-${Date.now()}`;
+    const turnStartedAt = performance.now();
 
     const task = {
       controller: new AbortController(),
@@ -96,9 +156,32 @@ export default function ChatArena() {
     activeRef.current = task;
     setPrompt('');
     setError('');
-    setEvents([]);
     setStreamingText('');
     setStatus('streaming');
+    setPaneOpen(true);
+
+    setTurnTraces((prev) => [
+      ...prev,
+      {
+        id: turnId,
+        prompt: text,
+        status: 'streaming',
+        activeSpecialist: null,
+        lastModel: null,
+        lastTokensPerSec: null,
+        totalTokens: 0,
+        totalLatencyMs: 0,
+        failovers: 0,
+        entries: [
+          {
+            timestamp: new Date().toISOString(),
+            kind: 'START',
+            title: `Dispatching (${routingMode.toUpperCase()})`,
+            detail: null,
+          },
+        ],
+      },
+    ]);
 
     const optimisticUserMsg = {
       id: `local-user-${Date.now()}`,
@@ -181,12 +264,82 @@ export default function ChatArena() {
 
           if (task.stopRequested && event !== 'cancelled') continue;
 
-          setEvents((prev) => [...prev, { event, data }]);
+          if (event === 'workflow_trace') {
+            const stage = data.stage || 'trace';
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              activeSpecialist: data.specialist || turn.activeSpecialist,
+              entries: [
+                ...turn.entries,
+                {
+                  timestamp: data.timestamp || new Date().toISOString(),
+                  kind:
+                    stage === 'routing'
+                      ? 'ROUTE'
+                      : stage === 'awaiting_approval'
+                        ? 'HITL'
+                        : stage === 'completed'
+                          ? 'DONE'
+                          : 'STAGE',
+                  title:
+                    stage === 'specialist_active'
+                      ? `Specialist active: ${data.specialist || 'general'}`
+                      : stage === 'routing'
+                        ? 'Supervisor analyzing intent'
+                        : stage === 'awaiting_approval'
+                          ? 'Paused for human approval'
+                          : `Stage: ${stage}`,
+                  detail: data.model ? `Target: ${data.model}` : null,
+                },
+              ],
+            }));
+          }
+
+          if (event === 'model_span') {
+            const modelLabel = `${data.provider} · ${data.modelName}`;
+            const timingParts = [];
+            if (data.ttftMs != null) timingParts.push(`TTFT ${data.ttftMs}ms`);
+            if (data.latencyMs != null) timingParts.push(`${(data.latencyMs / 1000).toFixed(2)}s`);
+            if (data.tokensPerSec != null) timingParts.push(`${data.tokensPerSec} tok/s`);
+
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              lastModel: modelLabel,
+              lastTokensPerSec: data.tokensPerSec ?? turn.lastTokensPerSec,
+              totalTokens: turn.totalTokens + Number(data.totalTokens || 0),
+              entries: [
+                ...turn.entries,
+                {
+                  timestamp: data.timestamp || new Date().toISOString(),
+                  kind: 'SPAN',
+                  title: `${data.agent || 'specialist'} → ${modelLabel}`,
+                  detail: `${data.promptTokens} in → ${data.completionTokens} out (${data.totalTokens} tok)${
+                    timingParts.length ? ` · ${timingParts.join(' · ')}` : ''
+                  }`,
+                },
+              ],
+            }));
+          }
 
           if (event === 'failover') {
             accumulated = '';
             assistantAgent = 'specialist';
             setStreamingText('');
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              failovers: turn.failovers + 1,
+              entries: [
+                ...turn.entries,
+                {
+                  timestamp: new Date().toISOString(),
+                  kind: 'FAIL',
+                  title: `Failover: ${data.fromProvider || data.provider || 'provider'} → ${
+                    data.toProvider || 'next'
+                  }`,
+                  detail: data.reason || data.code || 'Transient provider error',
+                },
+              ],
+            }));
           }
 
           if (event === 'token') {
@@ -198,15 +351,26 @@ export default function ChatArena() {
           if (event === 'approval_required') {
             setPendingApproval(data);
             setStatus('awaiting_approval');
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              status: 'awaiting_approval',
+              totalLatencyMs: Math.round(performance.now() - turnStartedAt),
+            }));
             refreshSessions();
           }
 
           if (event === 'done') {
             terminalEvent = true;
+            const totalLatencyMs = Math.round(performance.now() - turnStartedAt);
             if (data.status === 'awaiting_approval') {
               setStatus('awaiting_approval');
             } else {
               setStatus('completed');
+              updateTurn(turnId, (turn) => ({
+                ...turn,
+                status: 'completed',
+                totalLatencyMs,
+              }));
               if (accumulated.trim()) {
                 setMessages((prev) => [
                   ...prev,
@@ -221,18 +385,39 @@ export default function ChatArena() {
                 setStreamingText('');
               }
               refreshSessions();
+              onUsageUpdated?.();
             }
           }
 
           if (event === 'cancelled') {
             terminalEvent = true;
             setStatus('cancelled');
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              status: 'cancelled',
+              totalLatencyMs: Math.round(performance.now() - turnStartedAt),
+            }));
           }
 
           if (event === 'error') {
             terminalEvent = true;
             setStatus('error');
-            setError(data.message || data.code || 'Stream failed.');
+            const msg = data.message || data.code || 'Stream failed.';
+            setError(msg);
+            updateTurn(turnId, (turn) => ({
+              ...turn,
+              status: 'error',
+              totalLatencyMs: Math.round(performance.now() - turnStartedAt),
+              entries: [
+                ...turn.entries,
+                {
+                  timestamp: new Date().toISOString(),
+                  kind: 'ERR',
+                  title: data.code || 'Execution error',
+                  detail: msg,
+                },
+              ],
+            }));
           }
         }
       }
@@ -251,6 +436,20 @@ export default function ChatArena() {
       } else {
         setStatus('error');
         setError(err.message || 'Failed to send prompt.');
+        updateTurn(turnId, (turn) => ({
+          ...turn,
+          status: 'error',
+          totalLatencyMs: Math.round(performance.now() - turnStartedAt),
+          entries: [
+            ...turn.entries,
+            {
+              timestamp: new Date().toISOString(),
+              kind: 'ERR',
+              title: 'Request failed',
+              detail: err.message,
+            },
+          ],
+        }));
       }
     } finally {
       if (activeRef.current === task) {
@@ -295,9 +494,27 @@ export default function ChatArena() {
         }
       );
 
-      setEvents((prev) => [...prev, { event: 'approval_resolved', data }]);
       setPendingApproval(null);
       setStatus(data.status || 'completed');
+
+      setTurnTraces((prev) => {
+        if (prev.length === 0) return prev;
+        const last = prev[prev.length - 1];
+        const updated = {
+          ...last,
+          status: decision === 'REJECT' ? 'cancelled' : 'completed',
+          entries: [
+            ...last.entries,
+            {
+              timestamp: new Date().toISOString(),
+              kind: 'HITL',
+              title: `Operator decision: ${decision}`,
+              detail: data.targetModel ? `Target: ${data.targetModel}` : null,
+            },
+          ],
+        };
+        return [...prev.slice(0, -1), updated];
+      });
 
       const replyText =
         decision === 'REJECT'
@@ -317,6 +534,7 @@ export default function ChatArena() {
       ]);
 
       await refreshSessions();
+      onUsageUpdated?.();
     } catch (err) {
       setError(`Decision failed: ${err.message}`);
     } finally {
@@ -333,137 +551,252 @@ export default function ChatArena() {
 
   const busy = ['streaming', 'stopping'].includes(status);
   const isEmpty = messages.length === 0 && !streamingText && !pendingApproval;
+  const showSplitPane = !isEmpty && paneOpen;
 
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* Message Feed */}
-      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-8">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-          {sessionError && (
-            <div className="rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
-              {sessionError}
+  const composerBlock = (
+    <div className="w-full">
+      <div className="mb-2 flex items-center justify-center">
+        <div className="inline-flex rounded-xl border border-[#DFDCEB] bg-[#F6F4FB] p-0.5 text-[11px] font-semibold">
+          <button
+            type="button"
+            onClick={() => setRoutingMode('auto')}
+            className={`cursor-pointer rounded-lg px-4 py-1 transition-colors ${
+              routingMode === 'auto'
+                ? 'bg-[#DDE8FB] text-[#284D85] shadow-2xs'
+                : 'text-[#737794] hover:text-[#2B2E45]'
+            }`}
+          >
+            Auto
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoutingMode('manual')}
+            title="Manual provider override (coming next)"
+            className={`cursor-pointer rounded-lg px-4 py-1 transition-colors ${
+              routingMode === 'manual'
+                ? 'bg-[#ECE8FA] text-[#4C479E] shadow-2xs'
+                : 'text-[#737794] hover:text-[#2B2E45]'
+            }`}
+          >
+            Manual
+          </button>
+        </div>
+      </div>
+
+      <div
+        className={`flex items-end gap-2 rounded-full border bg-white px-3 py-2 shadow-xs transition-colors ${
+          pendingApproval
+            ? 'border-[#F1CD86] bg-[#FFFDF8]'
+            : 'border-[#DCD7EE] focus-within:border-[#7B74D6]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={onOpenLibrary}
+          title="Attach / manage Knowledge Library files"
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#5C607B] transition-colors hover:bg-[#F3F1FC] hover:text-[#2B2E45]"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+
+        <textarea
+          rows={1}
+          value={prompt}
+          disabled={busy || Boolean(pendingApproval)}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={
+            pendingApproval
+              ? 'Resolve the paused approval card above to continue...'
+              : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
+          }
+          className="max-h-28 min-h-[34px] flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
+        />
+
+        {busy ? (
+          <button
+            type="button"
+            onClick={stopStream}
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#C24755] text-white transition-colors hover:bg-[#A93946]"
+            title="Stop streaming"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!prompt.trim() || Boolean(pendingApproval)}
+            onClick={() => startStream()}
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#9B7CE3] text-white transition-all hover:bg-[#8260D6] disabled:cursor-not-allowed disabled:opacity-40"
+            title="Send prompt"
+          >
+            <Send className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  if (isEmpty && !loadingThread) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-10">
+        <div className="flex w-full max-w-2xl flex-col items-center">
+          <h2 className="text-center text-3xl font-bold tracking-tight text-[#2B2E45]">
+            What do you want to do today?
+          </h2>
+
+          <div className="mt-8 w-full">{composerBlock}</div>
+
+          <div className="mt-8 w-full">
+            <div className="mb-2.5 text-[11px] font-semibold text-[#8A8EA8]">
+              Quickstarts
             </div>
-          )}
-
-          {loadingThread ? (
-            <div className="py-16 text-center text-sm text-[#868AA4]">
-              Hydrating conversation from PostgreSQL...
-            </div>
-          ) : isEmpty ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F0EDFB] text-[#5A5FA8]">
-                <Sparkles className="h-6 w-6" />
-              </div>
-              <h2 className="text-2xl font-bold tracking-tight text-[#2B2E45]">
-                Where should we route today?
-              </h2>
-              <p className="mt-1.5 max-w-md text-sm text-[#767A96]">
-                Simple prompts fast-track on the free tier. High-stakes actions pause cleanly for your approval.
-              </p>
-
-              <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
-                {STARTER_PROMPTS.map((chip) => (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              {QUICKSTARTS.map((item) => {
+                const Icon = item.icon;
+                return (
                   <button
-                    key={chip.label}
+                    key={item.label}
                     type="button"
                     disabled={busy}
-                    onClick={() => startStream(chip.text)}
-                    className="flex cursor-pointer flex-col items-start rounded-2xl border border-[#E7E4F4] bg-white/90 p-4 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#C7C0EC] hover:shadow-md disabled:opacity-50"
+                    onClick={() => startStream(item.text)}
+                    className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#DFDCEB] bg-white/90 px-3 py-2.5 text-left text-xs font-semibold text-[#3A3E59] shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#C5BCE8] hover:shadow-xs"
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#2B2E45]">
-                        {chip.label}
-                      </span>
-                      <span className="rounded-full bg-[#F3F1FC] px-2 py-0.5 text-[10px] font-semibold text-[#5A5FA8]">
-                        {chip.badge}
-                      </span>
-                    </div>
-                    <span className="mt-2 text-xs text-[#6B708C]">
-                      “{chip.text}”
-                    </span>
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-[#6F68C4]" />
+                    <span className="truncate">{item.label}</span>
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
-          ) : (
-            <>
-              {messages.map((msg) => {
-                const isUser = msg.role === 'user';
-                const isSystem = msg.role === 'system';
+          </div>
 
-                if (isSystem) {
+          {error && (
+            <div className="mt-5 w-full rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
+              {error}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={splitContainerRef} className="flex h-full min-h-0 w-full overflow-hidden">
+      <div
+        style={{ width: showSplitPane ? `${chatWidthPct}%` : '100%' }}
+        className="flex h-full min-w-0 flex-col transition-[width] duration-75"
+      >
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EFEBF7] bg-white/60 px-4">
+          <span className="text-xs font-semibold text-[#5C607B]">
+            Let&apos;s dive right in.
+          </span>
+          <button
+            type="button"
+            onClick={() => setPaneOpen((prev) => !prev)}
+            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E1F3] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4B4F6B] hover:border-[#C7BFEA]"
+          >
+            {paneOpen ? (
+              <>
+                <PanelRightClose className="h-3.5 w-3.5" />
+                <span>Hide Progression</span>
+              </>
+            ) : (
+              <>
+                <PanelRightOpen className="h-3.5 w-3.5" />
+                <span>Show Progression ({turnTraces.length})</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+          <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+            {sessionError && (
+              <div className="rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
+                {sessionError}
+              </div>
+            )}
+
+            {loadingThread ? (
+              <div className="py-16 text-center text-sm text-[#868AA4]">
+                Hydrating conversation from PostgreSQL...
+              </div>
+            ) : (
+              <>
+                {messages.map((msg) => {
+                  const isUser = msg.role === 'user';
+                  const isSystem = msg.role === 'system';
+
+                  if (isSystem) {
+                    return (
+                      <div
+                        key={msg.id}
+                        className="mx-auto flex items-center gap-2 rounded-full border border-[#F3D2D6] bg-[#FFF6F7] px-4 py-1.5 text-xs font-medium text-[#A94452]"
+                      >
+                        <XCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{msg.content}</span>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div
                       key={msg.id}
-                      className="mx-auto flex items-center gap-2 rounded-full border border-[#F3D2D6] bg-[#FFF6F7] px-4 py-1.5 text-xs font-medium text-[#A94452]"
+                      className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                     >
-                      <XCircle className="h-3.5 w-3.5 shrink-0" />
-                      <span>{msg.content}</span>
+                      <div
+                        className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs ${
+                          isUser
+                            ? 'rounded-br-md bg-[#3A3E59] text-white'
+                            : 'rounded-bl-md border border-[#E9E6F4] bg-white text-[#2F3349]'
+                        }`}
+                      >
+                        {!isUser && (
+                          <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
+                            <span className="rounded-md bg-[#F3F1FC] px-2 py-0.5">
+                              {msg.agent || 'specialist'}
+                            </span>
+                            {msg.metadata?.decision && (
+                              <span className="rounded-md bg-[#EEF7F4] px-2 py-0.5 text-[#2F7564]">
+                                {msg.metadata.decision}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                      </div>
                     </div>
                   );
-                }
+                })}
 
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs ${
-                        isUser
-                          ? 'rounded-br-md bg-[#3A3E59] text-white'
-                          : 'rounded-bl-md border border-[#E9E6F4] bg-white text-[#2F3349]'
-                      }`}
-                    >
-                      {!isUser && (
-                        <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
-                          <span className="rounded-md bg-[#F3F1FC] px-2 py-0.5">
-                            {msg.agent || 'specialist'}
-                          </span>
-                          {msg.metadata?.decision && (
-                            <span className="rounded-md bg-[#EEF7F4] px-2 py-0.5 text-[#2F7564]">
-                              {msg.metadata.decision}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <div className="whitespace-pre-wrap">{msg.content}</div>
+                {(streamingText || busy) && (
+                  <div className="flex justify-start">
+                    <div className="max-w-[88%] rounded-2xl rounded-bl-md border border-[#DDD7F5] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
+                      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#5A5FA8]">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
+                        <span>{streamingText ? 'Streaming response...' : 'Routing request...'}</span>
+                      </div>
+                      <div className="whitespace-pre-wrap">
+                        {streamingText || 'Analyzing intent and delegating...'}
+                      </div>
                     </div>
                   </div>
-                );
-              })}
+                )}
 
-              {/* Live Streaming Bubble */}
-              {(streamingText || busy) && (
-                <div className="flex justify-start">
-                  <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-[#DDD7F5] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
-                    <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#5A5FA8]">
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
-                      <span>{streamingText ? 'Streaming response...' : 'Routing request...'}</span>
+                {pendingApproval && (
+                  <div className="rounded-2xl border border-[#F1CD86] bg-[#FFFBF2] p-5 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-bold text-[#7A5415]">
+                        <ShieldAlert className="h-4 w-4 shrink-0 text-[#D98A1B]" />
+                        <span>Checkpoint Paused — Human Authorization Required</span>
+                      </div>
+                      <span className="rounded-full border border-[#F1CD86] bg-[#FFF3D6] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#8A5F16]">
+                        {pendingApproval.specialist || 'specialist'} ·{' '}
+                        {pendingApproval.targetModel || 'premium'}
+                      </span>
                     </div>
-                    <div className="whitespace-pre-wrap">
-                      {streamingText || 'Analyzing intent and delegating...'}
-                    </div>
-                  </div>
-                </div>
-              )}
 
-              {/* Inline Human-in-the-Loop Approval Card (Live OR Hydrated from Postgres!) */}
-              {pendingApproval && (
-                <div className="rounded-2xl border border-[#F1CD86] bg-[#FFFBF2] p-5 shadow-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-bold text-[#7A5415]">
-                      <ShieldAlert className="h-4 w-4 shrink-0 text-[#D98A1B]" />
-                      <span>Checkpoint Paused — Human Authorization Required</span>
-                    </div>
-                    <span className="rounded-full border border-[#F1CD86] bg-[#FFF3D6] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#8A5F16]">
-                      {pendingApproval.specialist || 'specialist'} ·{' '}
-                      {pendingApproval.targetModel || 'premium'}
-                    </span>
-                  </div>
-
-                  {Array.isArray(pendingApproval.steps) &&
-                    pendingApproval.steps.length > 0 && (
+                    {Array.isArray(pendingApproval.steps) && pendingApproval.steps.length > 0 && (
                       <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-[#6B4E1C]">
                         {pendingApproval.steps.map((step, idx) => (
                           <li key={idx}>{step}</li>
@@ -471,148 +804,84 @@ export default function ChatArena() {
                       </ol>
                     )}
 
-                  <p className="mt-3 text-[11px] text-[#9A7A42]">
-                    Action ID: <span className="font-mono">{pendingApproval.actionId}</span> ·
-                    State is safely persisted in PostgreSQL across reloads.
-                  </p>
+                    <div className="mt-4 flex flex-wrap gap-2.5">
+                      <button
+                        type="button"
+                        disabled={decisionBusy || !pendingApproval.actionId}
+                        onClick={() => handleApprovalDecision('APPROVE')}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#2E7D67] px-4 py-2 text-xs font-semibold text-white hover:bg-[#256754] disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {decisionBusy ? 'Resuming...' : 'Approve'}
+                      </button>
 
-                  <div className="mt-4 flex flex-wrap gap-2.5">
-                    <button
-                      type="button"
-                      disabled={decisionBusy || !pendingApproval.actionId}
-                      onClick={() => handleApprovalDecision('APPROVE')}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#2E7D67] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#256754] disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {decisionBusy ? 'Resuming...' : 'Approve'}
-                    </button>
+                      <button
+                        type="button"
+                        disabled={decisionBusy || !pendingApproval.actionId}
+                        onClick={() => handleApprovalDecision('DOWNGRADE')}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9BE6B] bg-[#FFF1CE] px-4 py-2 text-xs font-semibold text-[#7A5415] hover:bg-[#FDE6AF] disabled:opacity-50"
+                      >
+                        <ArrowDownCircle className="h-3.5 w-3.5" />
+                        Downgrade (Free Tier)
+                      </button>
 
-                    <button
-                      type="button"
-                      disabled={decisionBusy || !pendingApproval.actionId}
-                      onClick={() => handleApprovalDecision('DOWNGRADE')}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9BE6B] bg-[#FFF1CE] px-4 py-2 text-xs font-semibold text-[#7A5415] transition-colors hover:bg-[#FDE6AF] disabled:opacity-50"
-                    >
-                      <ArrowDownCircle className="h-3.5 w-3.5" />
-                      Downgrade (Free Tier)
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={decisionBusy || !pendingApproval.actionId}
-                      onClick={() => handleApprovalDecision('REJECT')}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-4 py-2 text-xs font-semibold text-[#B84752] transition-colors hover:bg-[#FDE0E3] disabled:opacity-50"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      Reject
-                    </button>
+                      <button
+                        type="button"
+                        disabled={decisionBusy || !pendingApproval.actionId}
+                        onClick={() => handleApprovalDecision('REJECT')}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-4 py-2 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3] disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Reject
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
-            </>
-          )}
+                )}
+              </>
+            )}
 
-          {error && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]"
-            >
-              {error}
-            </div>
-          )}
-
-          <div ref={scrollEndRef} />
-        </div>
-      </div>
-
-      {/* Collapsible Agent SSE Trace Drawer */}
-      {events.length > 0 && (
-        <div className="border-t border-[#EFEBF7] bg-white/70 px-4 py-2 sm:px-8">
-          <div className="mx-auto max-w-3xl">
-            <button
-              type="button"
-              onClick={() => setShowTrace((prev) => !prev)}
-              className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-[#6D718E] hover:text-[#2B2E45]"
-            >
-              <Terminal className="h-3.5 w-3.5 text-[#7B74D6]" />
-              <span>Agent Trace ({events.length} SSE events)</span>
-              {showTrace ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronUp className="h-3.5 w-3.5" />
-              )}
-            </button>
-
-            {showTrace && (
-              <div className="mt-2 max-h-36 overflow-y-auto rounded-xl border border-[#E9E6F4] bg-[#FAF9FD] p-2.5 font-mono text-[11px] text-[#555975]">
-                {events.map((item, idx) => (
-                  <div key={idx} className="mb-1 flex gap-2">
-                    <span className="shrink-0 rounded bg-[#ECE8FA] px-1.5 py-0.5 font-semibold text-[#514DA8]">
-                      {item.event}
-                    </span>
-                    <span className="truncate">
-                      {item.data?.message ||
-                        item.data?.decision ||
-                        item.data?.agent ||
-                        item.data?.status ||
-                        item.data?.content ||
-                        JSON.stringify(item.data)}
-                    </span>
-                  </div>
-                ))}
+            {error && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]"
+              >
+                {error}
               </div>
             )}
+
+            <div ref={scrollEndRef} />
           </div>
         </div>
-      )}
 
-      {/* Bottom Composer */}
-      <div className="border-t border-[#E9E6F4] bg-white/85 px-4 py-3.5 backdrop-blur-md sm:px-8">
-        <div className="mx-auto max-w-3xl">
-          <div
-            className={`flex items-end gap-2 rounded-2xl border bg-white p-2 shadow-xs transition-colors ${
-              pendingApproval
-                ? 'border-[#F1CD86] bg-[#FFFDF8]'
-                : 'border-[#DFDCEB] focus-within:border-[#7B74D6]'
-            }`}
-          >
-            <textarea
-              rows={1}
-              value={prompt}
-              disabled={busy || Boolean(pendingApproval)}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                pendingApproval
-                  ? 'Resolve the paused approval card above to continue this thread...'
-                  : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
-              }
-              className="max-h-32 min-h-[38px] flex-1 resize-none bg-transparent px-2.5 py-2 text-sm text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
-            />
-
-            {busy ? (
-              <button
-                type="button"
-                onClick={stopStream}
-                className="flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#C24755] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#A93946]"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-                Stop
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!prompt.trim() || Boolean(pendingApproval)}
-                onClick={() => startStream()}
-                className="flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#3A3E59] px-3.5 text-xs font-semibold text-white transition-all hover:bg-[#4B5072] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                Send
-              </button>
-            )}
-          </div>
+        <div className="border-t border-[#E9E6F4] bg-white/85 px-4 py-3 backdrop-blur-md">
+          <div className="mx-auto max-w-2xl">{composerBlock}</div>
         </div>
       </div>
+
+      {showSplitPane && (
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize chat and progression panes"
+            onPointerDown={startDragging}
+            className="group relative hidden w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#F1EEF8] transition-colors hover:bg-[#DCD5F4] lg:flex"
+          >
+            <GripVertical className="h-4 w-4 text-[#9B95C9] group-hover:text-[#4C479E]" />
+          </div>
+
+          <div
+            style={{ width: `${100 - chatWidthPct}%` }}
+            className="hidden h-full min-w-[280px] lg:block"
+          >
+            <ProgressionPane
+              turns={turnTraces}
+              progressionStyle={progressionStyle}
+              onClear={handleClearTraces}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 }

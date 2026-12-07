@@ -20,7 +20,9 @@ async function runMigrations() {
     for (const file of files) {
       if (file.endsWith('.sql')) {
         console.log(`Running: ${file}...`);
-        const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+        const sql = fs
+          .readFileSync(path.join(migrationsDir, file), 'utf8')
+          .replace(/^\uFEFF/, '');
         await client.query(sql);
         console.log(`✅ Completed: ${file}`);
       }
@@ -37,6 +39,7 @@ async function runMigrations() {
     console.log('\n🎉 All migrations completed successfully!');
   } catch (err) {
     console.error('❌ An error occurred:', err);
+    process.exitCode = 1;
   } finally {
     client.release();
     await pool.end();

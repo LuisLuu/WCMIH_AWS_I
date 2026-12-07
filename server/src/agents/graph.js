@@ -1,4 +1,4 @@
-import {
+﻿import {
   Annotation,
   StateGraph,
   START,
@@ -7,7 +7,7 @@ import {
 } from "@langchain/langgraph";
 
 import { MemorySaver } from "@langchain/langgraph";
-import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
 import {
   collectModelStream,
   executeModelWithFailover,
@@ -19,6 +19,45 @@ import { invokeArchitectAgent } from "./specialists/architectAgent.js";
 
 // Re-export invokeRetrievalAgent so test-wcm38 and other callers can import from graph.js
 export { invokeRetrievalAgent, invokeArchitectAgent };
+
+const MAX_HISTORY_MESSAGES = 12;
+
+function buildSpecialistMessages(state, systemPrompt) {
+  const history = Array.isArray(state.messages)
+    ? state.messages
+        .filter(
+          (msg) =>
+            msg &&
+            (msg.role === "user" || msg.role === "assistant") &&
+            typeof msg.content === "string" &&
+            msg.content.trim()
+        )
+        .slice(-MAX_HISTORY_MESSAGES)
+    : [];
+
+  const formatted = [new SystemMessage(systemPrompt)];
+
+  for (const msg of history) {
+    if (msg.role === "assistant") {
+      formatted.push(new AIMessage(msg.content));
+    } else {
+      formatted.push(new HumanMessage(msg.content));
+    }
+  }
+
+  const currentPrompt = String(state.prompt || "").trim();
+  const lastMsg = history[history.length - 1];
+  if (
+    currentPrompt &&
+    (!lastMsg ||
+      lastMsg.role !== "user" ||
+      lastMsg.content.trim() !== currentPrompt)
+  ) {
+    formatted.push(new HumanMessage(currentPrompt));
+  }
+
+  return formatted;
+}
 
 // WCM-35: Real LangGraph state schema
 export const GraphState = Annotation.Root({
@@ -119,18 +158,19 @@ async function specialistNode(state) {
   if (process.env.MOCK_AGENTS === "true") {
     output = `MOCK SPECIALIST RESULT: ${state.prompt}`;
   } else {
-    const messages = [
-      new SystemMessage(
-        `You are the ${specialist} specialist. Give a clear, accurate answer. ` +
-        "Do not claim to have performed actions that you have not performed."
-      ),
-      new HumanMessage(state.prompt)
-    ];
+    const systemPrompt =
+      `You are the ${specialist} specialist. Give a clear, accurate answer using the conversation history when relevant. ` +
+      "Do not claim to have performed actions that you have not performed.";
+
+    const messages = buildSpecialistMessages(state, systemPrompt);
+
     const {
       content,
       usageResponse,
       provider,
-      modelName
+      modelName,
+      latencyMs,
+      ttftMs
     } = await executeModelWithFailover({
       userId: state.userId,
       execute: async ({ model }) => collectModelStream(model, messages)
@@ -147,7 +187,9 @@ async function specialistNode(state) {
         modelName,
         userId: state.userId,
         sessionId: state.taskId,
-        agentId: specialist
+        agentId: specialist,
+        latencyMs,
+        ttftMs
       });
     }
     output = content;

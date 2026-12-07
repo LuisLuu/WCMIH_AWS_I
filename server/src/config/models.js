@@ -1,14 +1,28 @@
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+﻿import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
 import { SimpleChatModel } from "@langchain/core/language_models/chat_models";
 import { getDecryptedApiKey } from "../services/keyRingService.js";
 import { logModelUsage } from "../services/telemetryService.js";
 import { executeWithProviderFailover } from "../services/modelExecutionGuard.js";
+import { createRateLimitFetch } from "../services/providerLimitsService.js";
+import { emitTraceSpan } from "../streaming/traceSpanBus.js";
 
 export const LIVE_PROVIDER_MODELS = Object.freeze({
   groq: "openai/gpt-oss-20b",
   openrouter: "google/gemma-4-31b-it:free",
   gemini: "gemini-3.5-flash-lite"
+});
+
+const PROVIDER_ENV_ALIASES = Object.freeze({
+  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI"],
+  groq: ["GROQ_API_KEY", "GROQ"],
+  openrouter: ["OPENROUTER_API_KEY", "OPENROUTER"]
+});
+
+const PROVIDER_KEY_ALIASES = Object.freeze({
+  gemini: ["google", "gemini_api_key", "google_api_key"],
+  groq: ["groq_api_key"],
+  openrouter: ["openrouter_api_key"]
 });
 
 const PROVIDERS = [
@@ -19,7 +33,10 @@ const PROVIDERS = [
       model: LIVE_PROVIDER_MODELS.groq,
       apiKey,
       streamUsage: true,
-      configuration: { baseURL: "https://api.groq.com/openai/v1" },
+      configuration: {
+        baseURL: "https://api.groq.com/openai/v1",
+        fetch: createRateLimitFetch("groq")
+      },
       timeout: 30000,
       maxRetries: 0
     })
@@ -31,7 +48,10 @@ const PROVIDERS = [
       model: LIVE_PROVIDER_MODELS.openrouter,
       apiKey,
       streamUsage: true,
-      configuration: { baseURL: "https://openrouter.ai/api/v1" },
+      configuration: {
+        baseURL: "https://openrouter.ai/api/v1",
+        fetch: createRateLimitFetch("openrouter")
+      },
       timeout: 30000,
       maxRetries: 0
     })
@@ -47,12 +67,20 @@ const PROVIDERS = [
   }
 ];
 
-function getSystemApiKey(provider) {
-  if (provider === "gemini") {
-    return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+export function getProviderAliases(provider) {
+  const key = String(provider || "").trim().toLowerCase();
+  return PROVIDER_KEY_ALIASES[key] || [];
+}
+
+export function getSystemApiKey(provider) {
+  const key = String(provider || "").trim().toLowerCase();
+  const envNames = PROVIDER_ENV_ALIASES[key] || [];
+  for (const envName of envNames) {
+    const value = process.env[envName];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
   }
-  if (provider === "groq") return process.env.GROQ_API_KEY;
-  if (provider === "openrouter") return process.env.OPENROUTER_API_KEY;
   return undefined;
 }
 
@@ -61,7 +89,7 @@ async function getConfiguredModels(userId) {
   const systemModels = [];
 
   for (const provider of PROVIDERS) {
-    const aliases = provider.name === "gemini" ? ["google"] : [];
+    const aliases = getProviderAliases(provider.name);
     let userApiKey = null;
     if (userId) {
       for (const name of [provider.name, ...aliases]) {
@@ -125,22 +153,49 @@ export function extractProviderUsage(response) {
 }
 
 export async function collectModelStream(model, messages) {
+  const startedAt = performance.now();
   let content = "";
   let usageResponse = null;
+  let ttftMs = null;
+
   for await (const chunk of await model.stream(messages)) {
-    usageResponse = chunk;
+    if (chunk && typeof chunk === "object") {
+      if (
+        usageResponse &&
+        typeof usageResponse.concat === "function" &&
+        typeof chunk.concat === "function"
+      ) {
+        usageResponse = usageResponse.concat(chunk);
+      } else if (!usageResponse || extractProviderUsage(chunk)) {
+        usageResponse = chunk;
+      }
+    } else if (!usageResponse) {
+      usageResponse = chunk;
+    }
+
+    let piece = "";
     if (typeof chunk === "string") {
-      content += chunk;
-    } else if (typeof chunk.content === "string") {
-      content += chunk.content;
-    } else if (Array.isArray(chunk.content)) {
-      content += chunk.content
+      piece = chunk;
+    } else if (typeof chunk?.content === "string") {
+      piece = chunk.content;
+    } else if (Array.isArray(chunk?.content)) {
+      piece = chunk.content
         .filter((part) => typeof part?.text === "string")
         .map((part) => part.text)
         .join("");
     }
+
+    if (piece) {
+      if (ttftMs === null) {
+        ttftMs = Math.max(0, Math.round(performance.now() - startedAt));
+      }
+      content += piece;
+    }
   }
-  return { content, usageResponse };
+
+  const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
+
+  return { content, usageResponse, latencyMs, ttftMs };
 }
 
 export async function executeModelWithFailover({
@@ -161,7 +216,19 @@ export async function executeModelWithFailover({
 
   const { provider, value } = await executeWithProviderFailover({
     providers: configured,
-    execute
+    execute: async (ctx) => {
+      const attemptStartedAt = performance.now();
+      const result = await execute(ctx);
+      const elapsedMs = Math.max(0, Math.round(performance.now() - attemptStartedAt));
+      if (result && typeof result === "object") {
+        return {
+          ...result,
+          latencyMs: Number.isSafeInteger(result.latencyMs) ? result.latencyMs : elapsedMs,
+          ttftMs: Number.isSafeInteger(result.ttftMs) ? result.ttftMs : null
+        };
+      }
+      return result;
+    }
   });
 
   return {
@@ -177,7 +244,9 @@ export async function recordProviderUsage({
   modelName,
   userId,
   sessionId,
-  agentId
+  agentId,
+  latencyMs = null,
+  ttftMs = null
 }) {
   if (!userId) return null;
 
@@ -191,8 +260,10 @@ export async function recordProviderUsage({
   const providerHint = response?.response_metadata?.provider ??
     response?.response_metadata?.model_provider;
   let actualProvider = provider;
-  if (typeof providerHint === "string" &&
-      ["groq", "openrouter", "gemini"].includes(providerHint.toLowerCase())) {
+  if (
+    typeof providerHint === "string" &&
+    ["groq", "openrouter", "gemini"].includes(providerHint.toLowerCase())
+  ) {
     actualProvider = providerHint.toLowerCase();
   } else if (typeof responseModel === "string") {
     if (/^openai\/gpt-oss-20b$/i.test(responseModel)) {
@@ -207,6 +278,9 @@ export async function recordProviderUsage({
     }
   }
 
+  const safeLatencyMs = Number.isSafeInteger(latencyMs) && latencyMs >= 0 ? latencyMs : null;
+  const safeTtftMs = Number.isSafeInteger(ttftMs) && ttftMs >= 0 ? ttftMs : null;
+
   await logModelUsage({
     userId,
     sessionId: sessionId || null,
@@ -214,38 +288,66 @@ export async function recordProviderUsage({
     modelName: responseModel || modelName,
     agentId,
     promptTokens: usage.promptTokens,
-    completionTokens: usage.completionTokens
+    completionTokens: usage.completionTokens,
+    latencyMs: safeLatencyMs,
+    ttftMs: safeTtftMs
   });
 
-  return usage;
+  const genMs =
+    safeLatencyMs && safeLatencyMs > 0
+      ? Math.max(
+          safeTtftMs !== null && safeTtftMs < safeLatencyMs
+            ? safeLatencyMs - safeTtftMs
+            : safeLatencyMs,
+          1
+        )
+      : null;
+
+  const tokensPerSec =
+    genMs !== null ? Math.round((usage.completionTokens / (genMs / 1000)) * 10) / 10 : null;
+
+  emitTraceSpan({
+    timestamp: new Date().toISOString(),
+    agent: agentId || "specialist",
+    provider: actualProvider,
+    modelName: responseModel || modelName,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    totalTokens: usage.totalTokens,
+    latencyMs: safeLatencyMs,
+    ttftMs: safeTtftMs,
+    tokensPerSec
+  });
+
+  return {
+    ...usage,
+    latencyMs: safeLatencyMs,
+    ttftMs: safeTtftMs,
+    tokensPerSec
+  };
 }
 
-// The fully implemented mock class
 class MockDriver extends SimpleChatModel {
-  // LangChain requires this to identify the model type
   _llmType() {
     return "mock_driver";
   }
 
-  // Handles standard text completions (WCM-26)
   async _call(messages, options, runManager) {
     return "MOCK_RESPONSE: AI providers are currently throttled. Simulating success.";
   }
 
-  // Handles strict JSON outputs (WCM-27)
   withStructuredOutput(schema, kwargs) {
     return {
       invoke: async (input) => {
         const promptContent = JSON.stringify(input);
-        // Look for our specific WCM-27 test cases
         if (promptContent.includes("2+2")) {
           return { taskId: "mock-task-id", mode: "PASS", targetModel: "free", steps: [] };
         }
-        return { 
-          taskId: "mock-task-id", 
-          mode: "ESCALATE", 
-          targetModel: "premium", 
-          steps: ["Simulated AWS KMS Deployment", "Simulated Vector DB write"] 
+        return {
+          taskId: "mock-task-id",
+          mode: "ESCALATE",
+          targetModel: "premium",
+          steps: ["Simulated AWS KMS Deployment", "Simulated Vector DB write"]
         };
       }
     };

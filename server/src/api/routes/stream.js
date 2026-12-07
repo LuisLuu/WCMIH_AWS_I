@@ -1,3 +1,5 @@
+﻿import { recordProviderThrottle } from "../../services/providerLimitsService.js";
+import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
 import {
   getStreamErrorDiagnostics,
   formatStreamError,
@@ -15,9 +17,6 @@ import express from "express";
 import { randomUUID } from "node:crypto";
 
 const router = express.Router();
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -28,7 +27,7 @@ async function ensureSessionForStream({ userId, requestedSessionId, prompt }) {
   const autoTitle = prompt.trim().slice(0, 80);
 
   if (requestedSessionId) {
-    if (!UUID_REGEX.test(requestedSessionId)) {
+    if (typeof requestedSessionId !== "string" || !UUID_REGEX.test(requestedSessionId)) {
       const err = new Error("INVALID_SESSION_ID");
       err.status = 400;
       throw err;
@@ -170,7 +169,12 @@ async function createPendingActionRecord({
 router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
-  const requestedSessionId = req.body?.sessionId || null;
+  const hasSessionId =
+    req.body?.sessionId !== undefined &&
+    req.body?.sessionId !== null &&
+    req.body?.sessionId !== "";
+  const requestedSessionId = hasSessionId ? req.body.sessionId : null;
+
   if (!userId) {
     return res.status(401).json({
       error: "UNAUTHORIZED"
@@ -185,6 +189,23 @@ router.post("/stream", async (req, res) => {
     return res.status(400).json({
       error: "INVALID_PROMPT"
     });
+  }
+
+  if (requestedSessionId !== null) {
+    if (typeof requestedSessionId !== "string" || !UUID_REGEX.test(requestedSessionId)) {
+      return res.status(400).json({
+        error: "INVALID_SESSION_ID"
+      });
+    }
+
+    const alreadyActive = Array.from(activeStreams.values()).some(
+      (stream) => stream.sessionId === requestedSessionId
+    );
+    if (alreadyActive) {
+      return res.status(409).json({
+        error: "SESSION_STREAM_ALREADY_ACTIVE"
+      });
+    }
   }
 
   let sessionId;
@@ -204,50 +225,6 @@ router.post("/stream", async (req, res) => {
       error: err.code || err.message || "SESSION_ERROR",
       message: err.message
     });
-  }
-
-  if (
-    requestedSessionId !== undefined &&
-    (typeof requestedSessionId !== "string" ||
-      !UUID_PATTERN.test(requestedSessionId))
-  ) {
-    return res.status(400).json({
-      error: "INVALID_SESSION_ID"
-    });
-  }
-  const activeSession = Array.from(activeStreams.values())
-    .some(stream => stream.sessionId === sessionId);
-
-  if (activeSession) {
-    return res.status(409).json({
-      error: "SESSION_STREAM_ALREADY_ACTIVE"
-    });
-  }
-
-  if (requestedSessionId) {
-    const { rows } = await pool.query(
-      `UPDATE sessions
-       SET title = CASE
-             WHEN title = 'New Chat' THEN $3
-             ELSE title
-           END,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND user_id = $2
-       RETURNING id`,
-      [sessionId, userId, prompt.trim().slice(0, 120)]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({
-        error: "SESSION_NOT_FOUND"
-      });
-    }
-  } else {
-    await pool.query(
-      `INSERT INTO sessions (id, user_id, title, workspace_type)
-       VALUES ($1, $2, $3, 'CHAT')`,
-      [sessionId, userId, prompt.trim().slice(0, 120)]
-    );
   }
 
   const streamId = randomUUID();
@@ -316,21 +293,31 @@ router.post("/stream", async (req, res) => {
       : await (async () => {
           const { graph } = await getGraphRuntime();
 
-          return withFailoverEventHandler(
-            (event) => send("failover", event),
-            () => runGraphStream({
-              graph,
-              prompt,
-              userId,
-              threadId: sessionId,
-              signal: controller.signal,
-              send,
-              onApprovalRequired: (details) =>
-                createPendingActionRecord({
-                  userId,
-                  ...details
-                })
-            })
+          return withTraceSpanHandler(
+            (span) => send("model_span", span),
+            () => withFailoverEventHandler(
+              (event) => {
+                const reasonText = String(event?.reason || event?.error || event?.code || "");
+                const failedProvider = event?.fromProvider || event?.failedProvider || event?.provider;
+                if (failedProvider && /429|rate|quota|exhausted|limit/i.test(reasonText)) {
+                  recordProviderThrottle(failedProvider, event?.retryAfterSeconds || 60, "FAILOVER_429");
+                }
+                return send("failover", event);
+              },
+              () => runGraphStream({
+                graph,
+                prompt,
+                userId,
+                threadId: sessionId,
+                signal: controller.signal,
+                send,
+                onApprovalRequired: (details) =>
+                  createPendingActionRecord({
+                    userId,
+                    ...details
+                  })
+              })
+            )
           );
         })();
 
