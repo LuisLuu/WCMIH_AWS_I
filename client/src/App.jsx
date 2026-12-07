@@ -98,6 +98,7 @@ function AuthenticatedWorkspace({ health }) {
         body: { prompt: quotaPrompt },
       });
       setQuotaResult(data);
+      handleUsageUpdated();
     } catch (err) {
       if (err.status === 429) {
         setQuotaError(`QUOTA BLOCKED (429): ${err.data?.reason || err.message}`);
@@ -132,6 +133,7 @@ function AuthenticatedWorkspace({ health }) {
       setKeyMsg(`Saved encrypted key for ${keyProvider}`);
       setKeyValue('');
       await loadKeys();
+      handleUsageUpdated();
     } catch (err) {
       setKeyError(err.message);
     }
@@ -146,6 +148,7 @@ function AuthenticatedWorkspace({ health }) {
       });
       setKeyMsg(`Removed key for ${providerName}`);
       await loadKeys();
+      handleUsageUpdated();
     } catch (err) {
       setKeyError(err.message);
     }
@@ -168,7 +171,13 @@ function AuthenticatedWorkspace({ health }) {
       onChangeProgressionStyle={setProgressionStyle}
       telemetryRefreshKey={telemetryRefreshKey}
     >
-      {activeView === 'chat' && <ChatArena />}
+      {activeView === 'chat' && (
+  <ChatArena
+    progressionStyle={progressionStyle}
+    onUsageUpdated={handleUsageUpdated}
+    onOpenLibrary={handleOpenLibrary}
+  />
+)}
 
       {activeView === 'customize' && (
       <div className="h-full overflow-y-auto p-6">
