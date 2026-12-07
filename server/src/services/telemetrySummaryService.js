@@ -1,11 +1,20 @@
+﻿import { buildProvidersTelemetry } from "./providerLimitsService.js";
 
 /**
  * WCM-56: Live telemetry summary.
- * Aggregates persisted token usage for the current user.
- *
- * Failover counters will be connected to the
- * real provider failover event source separately.
+ * Aggregates persisted token usage, efficiency benchmarks (latency, TTFT, tok/s),
+ * and normalized free-tier pressure for the current user.
  */
+
+function computeAvg(sum, count) {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  return Math.round(sum / count);
+}
+
+function computeTokensPerSec(completionTokens, genMs) {
+  if (!Number.isFinite(genMs) || genMs <= 0) return null;
+  return Math.round((completionTokens / (genMs / 1000)) * 10) / 10;
+}
 
 export async function getTelemetrySummary(userId, db) {
   if (
@@ -43,7 +52,42 @@ export async function getTelemetrySummary(userId, db) {
        COALESCE(SUM(completion_tokens), 0)::text
          AS completion_tokens,
        COALESCE(SUM(total_tokens), 0)::text
-         AS total_tokens
+         AS total_tokens,
+       COUNT(*)::int
+         AS request_count,
+       COUNT(*) FILTER (
+         WHERE created_at >= CURRENT_TIMESTAMP - INTERVAL '1 minute'
+       )::int
+         AS rpm_count,
+       COALESCE(SUM(total_tokens) FILTER (
+         WHERE created_at >= CURRENT_TIMESTAMP - INTERVAL '1 minute'
+       ), 0)::text
+         AS tpm_tokens,
+       COUNT(latency_ms)::int
+         AS latency_count,
+       COALESCE(SUM(latency_ms), 0)::text
+         AS sum_latency_ms,
+       COUNT(ttft_ms)::int
+         AS ttft_count,
+       COALESCE(SUM(ttft_ms), 0)::text
+         AS sum_ttft_ms,
+       COALESCE(SUM(completion_tokens) FILTER (
+         WHERE latency_ms > 0
+       ), 0)::text
+         AS timed_completion_tokens,
+       COALESCE(SUM(
+         GREATEST(
+           CASE
+             WHEN ttft_ms IS NOT NULL AND ttft_ms < latency_ms
+               THEN latency_ms - ttft_ms
+             ELSE latency_ms
+           END,
+           1
+         )
+       ) FILTER (
+         WHERE latency_ms > 0
+       ), 0)::text
+         AS timed_gen_ms
      FROM telemetry_logs
      WHERE user_id = $1
        AND created_at >=
@@ -57,18 +101,85 @@ export async function getTelemetrySummary(userId, db) {
     [userId]
   );
 
-  const models = usageResult.rows.map(row => ({
-    provider: row.provider,
-    modelName: row.model_name,
-    promptTokens: Number(row.prompt_tokens),
-    completionTokens: Number(row.completion_tokens),
-    totalTokens: Number(row.total_tokens)
+  const enrichedModels = usageResult.rows.map((row) => {
+    const latencyCount = Number(row.latency_count || 0);
+    const sumLatencyMs = Number(row.sum_latency_ms || 0);
+    const ttftCount = Number(row.ttft_count || 0);
+    const sumTtftMs = Number(row.sum_ttft_ms || 0);
+    const timedCompletionTokens = Number(row.timed_completion_tokens || 0);
+    const timedGenMs = Number(row.timed_gen_ms || 0);
+
+    return {
+      provider: row.provider,
+      modelName: row.model_name,
+      promptTokens: Number(row.prompt_tokens || 0),
+      completionTokens: Number(row.completion_tokens || 0),
+      totalTokens: Number(row.total_tokens || 0),
+      requestsToday: Number(row.request_count || 0),
+      rpmUsed: Number(row.rpm_count || 0),
+      tpmUsed: Number(row.tpm_tokens || 0),
+      latencyCount,
+      sumLatencyMs,
+      ttftCount,
+      sumTtftMs,
+      timedCompletionTokens,
+      timedGenMs,
+      avgLatencyMs: computeAvg(sumLatencyMs, latencyCount),
+      avgTtftMs: computeAvg(sumTtftMs, ttftCount),
+      avgTokensPerSec: computeTokensPerSec(timedCompletionTokens, timedGenMs),
+    };
+  });
+
+  const models = enrichedModels.map((m) => ({
+    provider: m.provider,
+    modelName: m.modelName,
+    promptTokens: m.promptTokens,
+    completionTokens: m.completionTokens,
+    totalTokens: m.totalTokens,
+    requestsToday: m.requestsToday,
+    avgLatencyMs: m.avgLatencyMs,
+    avgTtftMs: m.avgTtftMs,
+    avgTokensPerSec: m.avgTokensPerSec,
   }));
 
   const totalTokens = models.reduce(
     (sum, model) => sum + model.totalTokens,
     0
   );
+
+  // Roll up weighted timing stats per provider
+  const timingByProvider = new Map();
+  for (const m of enrichedModels) {
+    const key = String(m.provider || "").trim().toLowerCase();
+    const cur = timingByProvider.get(key) || {
+      latencyCount: 0,
+      sumLatencyMs: 0,
+      ttftCount: 0,
+      sumTtftMs: 0,
+      timedCompletionTokens: 0,
+      timedGenMs: 0,
+    };
+    cur.latencyCount += m.latencyCount;
+    cur.sumLatencyMs += m.sumLatencyMs;
+    cur.ttftCount += m.ttftCount;
+    cur.sumTtftMs += m.sumTtftMs;
+    cur.timedCompletionTokens += m.timedCompletionTokens;
+    cur.timedGenMs += m.timedGenMs;
+    timingByProvider.set(key, cur);
+  }
+
+  const { providers: baseProviders, alertProvider } = buildProvidersTelemetry(enrichedModels);
+  const providers = baseProviders.map((item) => {
+    const stats = timingByProvider.get(item.provider);
+    return {
+      ...item,
+      avgLatencyMs: stats ? computeAvg(stats.sumLatencyMs, stats.latencyCount) : null,
+      avgTtftMs: stats ? computeAvg(stats.sumTtftMs, stats.ttftCount) : null,
+      avgTokensPerSec: stats
+        ? computeTokensPerSec(stats.timedCompletionTokens, stats.timedGenMs)
+        : null,
+    };
+  });
 
   // Reserved tokens can differ from completed usage.
   // Read quota reservations from the quota table.
@@ -95,6 +206,8 @@ export async function getTelemetrySummary(userId, db) {
         : null,
     totalTokens,
     models,
+    providers,
+    alertProvider,
     failoverCount: null,
     failoverCountAvailable: false
   };

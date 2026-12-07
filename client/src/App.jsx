@@ -9,7 +9,9 @@ import { apiRequest } from './services/api.js';
 
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
-
+  const [progressionStyle, setProgressionStyle] = useState('terminal');
+  const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
+  
   // Knowledge Vault state
   const [documents, setDocuments] = useState([]);
   const [selectedFile, setSelectedFile] = useState(null);
@@ -149,13 +151,51 @@ function AuthenticatedWorkspace({ health }) {
     }
   }
 
+  function handleUsageUpdated() {
+    setTelemetryRefreshKey((k) => k + 1);
+  }
+
+  function handleOpenLibrary() {
+    setActiveView('vault');
+  }
+  
   return (
     <WorkspaceShell
       apiHealth={health}
       activeView={activeView}
       onSelectView={setActiveView}
+      progressionStyle={progressionStyle}
+      onChangeProgressionStyle={setProgressionStyle}
+      telemetryRefreshKey={telemetryRefreshKey}
     >
       {activeView === 'chat' && <ChatArena />}
+
+      {activeView === 'customize' && (
+      <div className="h-full overflow-y-auto p-6">
+        <div className="mx-auto max-w-3xl rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
+          <h2 className="text-lg font-bold text-[#2B2E45]">Customize Workspace</h2>
+          <p className="mt-1 text-xs text-[#767A96]">
+            Configure default Progression display style and agent routing preferences.
+          </p>
+          <div className="mt-5 flex items-center justify-between rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3">
+            <div>
+              <div className="text-sm font-semibold text-[#2B2E45]">Default Progression View</div>
+              <div className="text-xs text-[#7D829C]">
+                Switch between Terminal Logs (v1) and Interactive Office Map (v2).
+              </div>
+            </div>
+            <select
+              value={progressionStyle}
+              onChange={(e) => setProgressionStyle(e.target.value)}
+              className="rounded-xl border border-[#DFDCEB] bg-white px-3 py-1.5 text-xs font-semibold text-[#2B2E45]"
+            >
+              <option value="terminal">Terminal Logs (v1)</option>
+              <option value="office">Office Map (v2)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    )}
 
       {activeView === 'vault' && (
         <div className="h-full overflow-y-auto p-6">

@@ -20,8 +20,9 @@ async function runMigrations() {
     for (const file of files) {
       if (file.endsWith('.sql')) {
         console.log(`Running: ${file}...`);
-        const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-        await client.query(sql);
+        const sql = fs
+          .readFileSync(path.join(migrationsDir, file), 'utf8')
+          .replace(/^\uFEFF/, '');
         console.log(`✅ Completed: ${file}`);
       }
     }

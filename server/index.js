@@ -1,6 +1,6 @@
+import 'dotenv/config';
 import sessionsRouter from './src/api/routes/sessions.js';
 import telemetryRouter from "./src/api/routes/telemetry.js";
-import 'dotenv/config';
 import express from 'express';
 import authRouter from './src/api/routes/auth.js';
 import actionsRouter from './src/api/routes/actions.js';
@@ -21,7 +21,7 @@ if (!CLIENT_URL || !process.env.JWT_SECRET) {
 const allowedOrigins = [
   process.env.CLIENT_URL,
   'http://localhost:5173',
-  'http://localhost:5174',
+  'http://localhost:5174',  
 ].filter(Boolean);
 
 app.use(cors({
@@ -33,7 +33,7 @@ app.use(cors({
     }
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
 }));
 

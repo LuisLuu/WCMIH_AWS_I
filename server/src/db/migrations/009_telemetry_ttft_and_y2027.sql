@@ -1,0 +1,5 @@
+ALTER TABLE telemetry_logs
+ADD COLUMN IF NOT EXISTS ttft_ms INT;
+
+CREATE TABLE IF NOT EXISTS telemetry_logs_y2027 PARTITION OF telemetry_logs
+    FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
