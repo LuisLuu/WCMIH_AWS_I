@@ -1,6 +1,25 @@
 export const API_URL =
   import.meta.env.VITE_API_URL || "http://localhost:3001";
 
+export function streamChat({
+  prompt,
+  sessionId,
+  preferredProvider,
+  signal,
+}) {
+  return fetch(`${API_URL}/api/chat/stream`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt,
+      ...(sessionId ? { sessionId } : {}),
+      ...(preferredProvider ? { preferredProvider } : {}),
+    }),
+    signal,
+  });
+}
+
 export async function apiRequest(path, options = {}) {
   const { body, headers = {}, ...rest } = options;
   const isFormData = body instanceof FormData;

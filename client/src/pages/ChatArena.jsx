@@ -13,7 +13,7 @@ import {
   Square,
   XCircle,
 } from 'lucide-react';
-import { API_URL, apiRequest } from '../services/api.js';
+import { API_URL, apiRequest, streamChat } from '../services/api.js';
 import { useSessions } from '../context/SessionContext.jsx';
 import ProgressionPane from '../components/ProgressionPane.jsx';
 
@@ -40,6 +40,12 @@ const QUICKSTARTS = [
   },
 ];
 
+const MANUAL_PROVIDERS = [
+  { value: 'gemini', label: 'Gemini' },
+  { value: 'groq', label: 'Groq' },
+  { value: 'openrouter', label: 'OpenRouter' },
+];
+
 export default function ChatArena({
   progressionStyle = 'terminal',
   onUsageUpdated,
@@ -59,6 +65,7 @@ export default function ChatArena({
 
   const [prompt, setPrompt] = useState('');
   const [routingMode, setRoutingMode] = useState('auto');
+  const [preferredProvider, setPreferredProvider] = useState('gemini');
   const [status, setStatus] = useState('idle');
   const [streamingText, setStreamingText] = useState('');
   const [turnTraces, setTurnTraces] = useState([]);
@@ -149,7 +156,6 @@ export default function ChatArena({
     const task = {
       controller: new AbortController(),
       streamId: null,
-      sessionId: activeSessionId,
       stopRequested: false,
     };
 
@@ -176,7 +182,11 @@ export default function ChatArena({
           {
             timestamp: new Date().toISOString(),
             kind: 'START',
-            title: `Dispatching (${routingMode.toUpperCase()})`,
+            title: `Dispatching (${
+              routingMode === 'manual'
+                ? `MANUAL · ${preferredProvider.toUpperCase()}`
+                : 'AUTO'
+            })`,
             detail: null,
           },
         ],
@@ -195,14 +205,11 @@ export default function ChatArena({
     let assistantAgent = 'specialist';
 
     try {
-      const response = await fetch(`${API_URL}/api/chat/stream`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: text,
-          sessionId: activeSessionId || undefined,
-        }),
+      const response = await streamChat({
+        prompt: text,
+        sessionId: activeSessionId || undefined,
+        preferredProvider:
+          routingMode === 'manual' ? preferredProvider : undefined,
         signal: task.controller.signal,
       });
 
@@ -255,7 +262,6 @@ export default function ChatArena({
           if (event === 'ready') {
             task.streamId = data.streamId;
             if (data.sessionId) {
-              task.sessionId = data.sessionId;
               if (data.sessionId !== activeSessionId) {
                 attachSessionId(data.sessionId);
               }
@@ -556,30 +562,64 @@ export default function ChatArena({
   const composerBlock = (
     <div className="w-full">
       <div className="mb-2 flex items-center justify-center">
-        <div className="inline-flex rounded-xl border border-[#DFDCEB] bg-[#F6F4FB] p-0.5 text-[11px] font-semibold">
-          <button
-            type="button"
-            onClick={() => setRoutingMode('auto')}
-            className={`cursor-pointer rounded-lg px-4 py-1 transition-colors ${
-              routingMode === 'auto'
-                ? 'bg-[#DDE8FB] text-[#284D85] shadow-2xs'
-                : 'text-[#737794] hover:text-[#2B2E45]'
-            }`}
+        <div className="flex flex-col items-center">
+          <div
+            role="group"
+            aria-label="Routing mode"
+            className="inline-flex rounded-xl border border-[#DFDCEB] bg-[#F6F4FB] p-0.5 text-[11px] font-semibold"
           >
-            Auto
-          </button>
-          <button
-            type="button"
-            onClick={() => setRoutingMode('manual')}
-            title="Manual provider override (coming next)"
-            className={`cursor-pointer rounded-lg px-4 py-1 transition-colors ${
-              routingMode === 'manual'
-                ? 'bg-[#ECE8FA] text-[#4C479E] shadow-2xs'
-                : 'text-[#737794] hover:text-[#2B2E45]'
-            }`}
-          >
-            Manual
-          </button>
+            <button
+              type="button"
+              aria-pressed={routingMode === 'auto'}
+              disabled={busy || Boolean(pendingApproval)}
+              onClick={() => setRoutingMode('auto')}
+              className={`cursor-pointer rounded-lg px-4 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                routingMode === 'auto'
+                  ? 'bg-[#DDE8FB] text-[#284D85] shadow-2xs'
+                  : 'text-[#737794] hover:text-[#2B2E45]'
+              }`}
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              aria-pressed={routingMode === 'manual'}
+              disabled={busy || Boolean(pendingApproval)}
+              onClick={() => setRoutingMode('manual')}
+              className={`cursor-pointer rounded-lg px-4 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                routingMode === 'manual'
+                  ? 'bg-[#ECE8FA] text-[#4C479E] shadow-2xs'
+                  : 'text-[#737794] hover:text-[#2B2E45]'
+              }`}
+            >
+              Manual
+            </button>
+          </div>
+
+          {routingMode === 'manual' && (
+            <div
+              role="group"
+              aria-label="Manual provider"
+              className="mt-2 inline-flex flex-wrap justify-center gap-1.5"
+            >
+              {MANUAL_PROVIDERS.map((provider) => (
+                <button
+                  key={provider.value}
+                  type="button"
+                  aria-pressed={preferredProvider === provider.value}
+                  disabled={busy || Boolean(pendingApproval)}
+                  onClick={() => setPreferredProvider(provider.value)}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                    preferredProvider === provider.value
+                      ? 'border-[#BDB4E8] bg-[#ECE8FA] text-[#4C479E]'
+                      : 'border-[#E5E1F3] bg-white text-[#737794] hover:border-[#C7BFEA] hover:text-[#4C479E]'
+                  }`}
+                >
+                  {provider.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
