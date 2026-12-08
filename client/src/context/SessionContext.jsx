@@ -4,6 +4,43 @@ import { useAuth } from './AuthContext.jsx';
 
 const SessionContext = createContext(null);
 
+
+const ACTIVE_SESSION_KEY = "projectv.activeSession";
+
+function getSavedSessionId(userId) {
+  if (!userId) return null;
+
+  try {
+    const saved = JSON.parse(
+      sessionStorage.getItem(ACTIVE_SESSION_KEY) || "null"
+    );
+
+    return saved?.userId === userId
+      ? saved.sessionId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSessionId(userId, sessionId) {
+  if (!userId) return;
+
+  try {
+    if (sessionId) {
+      sessionStorage.setItem(
+        ACTIVE_SESSION_KEY,
+        JSON.stringify({ userId, sessionId })
+      );
+    } else {
+      sessionStorage.removeItem(ACTIVE_SESSION_KEY);
+    }
+  } catch {
+    // Storage unavailable; session hydration can still use the latest thread.
+  }
+}
+
+
 export function SessionProvider({ children }) {
   const { user } = useAuth();
 
@@ -18,17 +55,21 @@ export function SessionProvider({ children }) {
   const hydrateSeqRef = useRef(0);
 
   const selectSession = useCallback(async (sessionId) => {
-    if (!sessionId) {
-      setActiveSessionId(null);
-      setMessages([]);
-      setPendingApproval(null);
-      return;
-    }
+  if (!sessionId) {
+    hydrateSeqRef.current += 1;
+    saveSessionId(user?.id, null);
+    setActiveSessionId(null);
+    setMessages([]);
+    setPendingApproval(null);
+    setLoadingThread(false);
+    return;
+  }
 
-    const seq = ++hydrateSeqRef.current;
-    setActiveSessionId(sessionId);
-    setLoadingThread(true);
-    setSessionError('');
+  const seq = ++hydrateSeqRef.current;
+  setActiveSessionId(sessionId);
+  saveSessionId(user?.id, sessionId);
+  setLoadingThread(true);
+  setSessionError("");
 
     try {
       const data = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}`);
@@ -45,7 +86,7 @@ export function SessionProvider({ children }) {
         setLoadingThread(false);
       }
     }
-  }, []);
+  }, [user?.id]);
 
   const refreshSessions = useCallback(async () => {
     if (!user) return [];
@@ -62,13 +103,15 @@ export function SessionProvider({ children }) {
 
   useEffect(() => {
     if (!user) {
-      setSessions([]);
-      setActiveSessionId(null);
-      setMessages([]);
-      setPendingApproval(null);
-      setSessionError('');
-      return;
-    }
+  hydrateSeqRef.current += 1;
+  setSessions([]);
+  setActiveSessionId(null);
+  setMessages([]);
+  setPendingApproval(null);
+  setLoadingThread(false);
+  setSessionError('');
+  return;
+}
 
     let cancelled = false;
     setLoadingSessions(true);
@@ -80,14 +123,30 @@ export function SessionProvider({ children }) {
         const list = Array.isArray(data.sessions) ? data.sessions : [];
         setSessions(list);
 
-        if (list.length > 0) {
-          // Prioritize hydrating the most recent thread (ORDER BY updated_at DESC)
-          await selectSession(list[0].id);
-        } else {
-          setActiveSessionId(null);
-          setMessages([]);
-          setPendingApproval(null);
-        }
+if (list.length > 0) {
+  const savedId = getSavedSessionId(user?.id);
+
+  const savedSession = list.find(
+    (session) => session.id === savedId
+  );
+
+  const pendingSession = list.find(
+    (session) => session.has_pending_action
+  );
+
+  const targetSession =
+    savedSession ||
+    pendingSession ||
+    list[0];
+
+  await selectSession(targetSession.id);
+} else {
+  setActiveSessionId(null);
+  setMessages([]);
+  setPendingApproval(null);
+  saveSessionId(user?.id, null);
+}
+
       })
       .catch((err) => {
         if (!cancelled) setSessionError(err.message || 'Failed to load sessions.');
@@ -111,10 +170,11 @@ export function SessionProvider({ children }) {
     hydrateSeqRef.current += 1;
     setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
     setActiveSessionId(created.id);
+    saveSessionId(user?.id, created.id);
     setMessages([]);
     setPendingApproval(null);
     return created;
-  }, []);
+  }, [user?.id]);
 
   const deleteSession = useCallback(
     async (sessionId) => {
@@ -127,27 +187,31 @@ export function SessionProvider({ children }) {
       setSessions(remaining);
 
       if (activeSessionId === sessionId) {
-        if (remaining.length > 0) {
-          await selectSession(remaining[0].id);
-        } else {
-          hydrateSeqRef.current += 1;
-          setActiveSessionId(null);
-          setMessages([]);
-          setPendingApproval(null);
-        }
-      }
+  if (remaining.length > 0) {
+    await selectSession(remaining[0].id);
+  } else {
+    hydrateSeqRef.current += 1;
+    saveSessionId(user?.id, null);
+    setActiveSessionId(null);
+    setMessages([]);
+    setPendingApproval(null);
+    setLoadingThread(false);
+  }
+}
     },
-    [sessions, activeSessionId, selectSession]
+    [sessions, activeSessionId, selectSession, user?.id]
   );
 
   // Used when a draft prompt creates a new session mid-stream without wiping local messages
-  const attachSessionId = useCallback(
-    (sessionId) => {
-      setActiveSessionId(sessionId);
-      refreshSessions();
-    },
-    [refreshSessions]
-  );
+const attachSessionId = useCallback(
+  (sessionId) => {
+    setActiveSessionId(sessionId);
+    saveSessionId(user?.id, sessionId);
+    refreshSessions();
+  },
+  [refreshSessions, user?.id]
+);
+
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
 

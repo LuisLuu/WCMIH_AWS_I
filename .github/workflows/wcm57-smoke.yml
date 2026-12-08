@@ -1,0 +1,90 @@
+
+name: WCM-57 HITL Smoke CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hitl-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: server
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: wcm57_ci_password
+          POSTGRES_DB: project_v_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d project_v_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: development
+      PORT: "3001"
+      CLIENT_URL: http://localhost:5173
+      API_URL: http://127.0.0.1:3001
+      WCM35_API_URL: http://127.0.0.1:3001
+      DATABASE_URL: postgresql://postgres:wcm57_ci_password@127.0.0.1:5432/project_v_test
+      JWT_SECRET: wcm57-ci-only-jwt-secret-not-for-production-2026
+      MOCK_AGENTS: "true"
+      STORAGE_MODE: local
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run database migrations
+        run: npm run db:migrate
+
+      - name: Start backend
+        run: |
+          node index.js > /tmp/wcm57-server.log 2>&1 &
+          echo $! > /tmp/wcm57-server.pid
+
+      - name: Wait for backend
+        run: |
+          for i in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:3001/api/health > /dev/null; then
+              echo "Backend ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/wcm57-server.log
+          exit 1
+
+      - name: Run Auth, Vault and Session tests
+        run: npm test
+
+      - name: Run HITL Approval E2E
+        run: node tests/test-wcm35-approval-http.mjs
+
+      - name: Print backend logs on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/wcm57-server.log ]; then
+            cat /tmp/wcm57-server.log
+          fi
