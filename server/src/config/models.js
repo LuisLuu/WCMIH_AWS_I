@@ -1,4 +1,5 @@
-﻿import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
+﻿import { AsyncLocalStorage } from "node:async_hooks";
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
 import { SimpleChatModel } from "@langchain/core/language_models/chat_models";
 import { getDecryptedApiKey } from "../services/keyRingService.js";
@@ -66,6 +67,34 @@ const PROVIDERS = [
     })
   }
 ];
+// WCM-62: Request-scoped manual provider preference.
+const providerPreferenceContext = new AsyncLocalStorage();
+
+export const ALLOWED_PREFERRED_PROVIDERS = Object.freeze([
+  "gemini",
+  "groq",
+  "openrouter"
+]);
+
+export function withPreferredProvider(preferredProvider, operation) {
+  if (typeof operation !== "function") {
+    throw new TypeError("INVALID_PROVIDER_OPERATION");
+  }
+
+  return providerPreferenceContext.run(
+    preferredProvider ?? null,
+    operation
+  );
+}
+
+export function prioritizeProviders(providers, preferredProvider) {
+  if (!preferredProvider) return providers;
+
+  return [
+    ...providers.filter((item) => item.provider === preferredProvider),
+    ...providers.filter((item) => item.provider !== preferredProvider)
+  ];
+}
 
 export function getProviderAliases(provider) {
   const key = String(provider || "").trim().toLowerCase();
@@ -121,7 +150,10 @@ async function getConfiguredModels(userId) {
     throw new Error("NO_AI_PROVIDER_CONFIGURED");
   }
 
-  return configured;
+   return prioritizeProviders(
+    configured,
+    providerPreferenceContext.getStore()
+  );
 }
 
 export function extractProviderUsage(response) {

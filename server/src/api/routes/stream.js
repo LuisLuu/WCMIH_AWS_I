@@ -1,4 +1,8 @@
-﻿import { recordProviderThrottle } from "../../services/providerLimitsService.js";
+﻿import {
+  ALLOWED_PREFERRED_PROVIDERS,
+  withPreferredProvider
+} from "../../config/models.js";
+import { recordProviderThrottle } from "../../services/providerLimitsService.js";
 import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
 import {
   getStreamErrorDiagnostics,
@@ -169,6 +173,7 @@ async function createPendingActionRecord({
 router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
+  const preferredProvider = req.body?.preferredProvider;
   const hasSessionId =
     req.body?.sessionId !== undefined &&
     req.body?.sessionId !== null &&
@@ -190,7 +195,19 @@ router.post("/stream", async (req, res) => {
       error: "INVALID_PROMPT"
     });
   }
-
+  // WCM-62: Validate manually selected AI provider.
+  if (
+    preferredProvider !== undefined &&
+    (
+      typeof preferredProvider !== "string" ||
+      !ALLOWED_PREFERRED_PROVIDERS.includes(preferredProvider)
+    )
+  ) {
+    return res.status(400).json({
+      error: "INVALID_PREFERRED_PROVIDER",
+      allowedProviders: ALLOWED_PREFERRED_PROVIDERS
+    });
+  }
   if (requestedSessionId !== null) {
     if (typeof requestedSessionId !== "string" || !UUID_REGEX.test(requestedSessionId)) {
       return res.status(400).json({
@@ -304,19 +321,22 @@ router.post("/stream", async (req, res) => {
                 }
                 return send("failover", event);
               },
-              () => runGraphStream({
-                graph,
-                prompt,
-                userId,
-                threadId: sessionId,
-                signal: controller.signal,
-                send,
-                onApprovalRequired: (details) =>
-                  createPendingActionRecord({
-                    userId,
-                    ...details
-                  })
-              })
+                            () => withPreferredProvider(
+                preferredProvider,
+                () => runGraphStream({
+                  graph,
+                  prompt,
+                  userId,
+                  threadId: sessionId,
+                  signal: controller.signal,
+                  send,
+                  onApprovalRequired: (details) =>
+                    createPendingActionRecord({
+                      userId,
+                      ...details
+                    })
+                })
+              )
             )
           );
         })();
