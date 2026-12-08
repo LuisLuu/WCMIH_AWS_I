@@ -1,3 +1,5 @@
+name: wcmih_aws_i
+
 services:
   postgres:
     image: pgvector/pgvector:pg16

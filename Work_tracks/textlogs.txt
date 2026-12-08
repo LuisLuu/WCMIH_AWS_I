@@ -1,0 +1,439 @@
+Did you have a deep and throughout looks in the project files/codes/and tech?
+Based on the provided FILE INVENTORY, REPO FACT SHEET, and RESOLVED ENDPOINTS, I have performed a comprehensive analysis of the project's architecture, security posture, and data schema.
+
+Technical Stack Overview
+The project is a sophisticated multi-agent AI orchestration platform built with the following stack:
+
+Backend: Node.js/Express located in AWS/server/index.js.
+Frontend: React/Vite located in AWS/client/src/main.jsx.
+Database: PostgreSQL with pgvector support for RAG (Retrieval-Augmented Generation), managed via migrations in AWS/server/src/db/migrations/.
+AI Orchestration: LangGraph-based agentic workflows (AWS/server/src/agents/graph.js) featuring specialized agents like architectAgent.js and retrievalAgent.js.
+Infrastructure: Containerized via AWS/docker-compose.yml with services for api, web, and postgres.
+Deep Dive Observations
+1. Security & Identity
+The system implements a robust security layer:
+
+Authentication: JWT-based auth with HS256 algorithm verification in AWS/server/src/api/middlewares/auth.js.
+Secrets Management: Integration with AWS KMS (or a local fallback) for encrypting provider keys, handled by AWS/server/src/services/kms.js and stored in the users table under the kms_encrypted_keys (JSONB) column.
+Rate Limiting: Custom implementation in AWS/server/src/api/middlewares/rateLimit.js with a cleanup interval and a DISABLE_RATE_LIMIT toggle for development.
+2. Data Persistence & Vector Search
+The database schema is designed for high-fidelity AI operations:
+
+Vector Storage: The document_memories table uses VECTOR(1536) for embeddings (later resized to 768 in migration 006_resize_embedding_to_768.sql) to support the Knowledge Vault.
+State Management: LangGraph checkpoints are persisted in PostgreSQL via AWS/server/src/agents/postgresCheckpointer.js.
+Telemetry: Detailed tracking of token usage (prompt_tokens, completion_tokens) and latency in the telemetry_logs table.
+3. API Surface
+The API is structured into functional domains:
+
+Auth: /api/auth/login, /api/auth/register, and a unique /api/auth/demo-token endpoint.
+Streaming: Real-time AI responses via /api/chat/stream (POST), utilizing a streamService.js for SSE (Server-Sent Events).
+Vault: Document management via /api/vault/upload which enforces a 10MB limit via multer in AWS/server/src/api/routes/vault.js.
+4. Reliability & Testing
+The repository contains 37 test files (e.g., AWS/server/test-wcm30-quota.mjs, AWS/server/test-wcm53-failover.mjs), indicating a strong focus on edge-case handling, specifically around model failover and quota enforcement.
+
+Verified Runtime Blockers (Deterministic)
+None. The current inventory and resolved endpoints show a consistent structure without broken imports or syntax-level blockers identified in the audited paths.
+
+Production Hardening (Non-Blockers)
+Storage Mode: The system supports both S3 and LOCAL storage modes (via STORAGE_MODE env var); ensuring consistency in production environments is critical.
+Token Quotas: The users table defines daily_token_limit (INT), which is enforced by AWS/server/src/services/quotaGuard.js.
+I have sufficient visibility into the codebase to answer specific implementation or security questions regarding these components.
+
+Based on the project details, what is it?
+Based on the project details, what is it?
+Based on the provided details, the project appears to be a sophisticated AI orchestration platform designed for managing and executing AI workflows. Here are the key components and features:
+
+Backend Architecture:
+
+Node.js/Express: The backend is built using Node.js with the Express framework, located in AWS/server/index.js.
+Dockerized: The application is containerized using Docker, with services defined in AWS/docker-compose.yml for api, web, and postgres.
+Database:
+
+PostgreSQL: The primary database is PostgreSQL, with support for vector storage using the pgvector extension.
+Migrations: Migrations are managed via AWS/server/src/db/migrations/, with a total of 12 migrations.
+Schema: The database schema includes tables such as users, sessions, user_system_prompts, pending_actions, document_memories, and telemetry_logs.
+Security:
+
+Authentication: JWT-based authentication with HS256 algorithm verification.
+Rate Limiting: Custom rate limiting implementation with a cleanup interval.
+Secrets Management: Integration with AWS KMS for encrypting provider keys stored in the users table under the kms_encrypted_keys column.
+Health Endpoint: A health endpoint /api/health is provided for monitoring.
+API Endpoints:
+
+Auth Endpoints: /api/auth/login, /api/auth/register, and /api/auth/demo-token for user authentication.
+Chat Endpoints: /api/chat/stream for real-time AI responses.
+Vault Endpoints: /api/vault/upload for document management with a 10MB file size limit.
+Health Endpoint: /api/health for system health checks.
+Testing:
+
+The repository contains 37 test files, covering various aspects such as model failover, quota enforcement, and storage management.
+Documentation:
+
+The project includes documentation in AWS/server/SECURITY_TESTING.md and AWS/Work_tracks/DEMO_RUNBOOK.md.
+Summary
+The project is a comprehensive AI orchestration platform that leverages advanced AI capabilities, robust security measures, and a well-structured database schema. It is designed to manage and execute AI workflows efficiently, with a focus on reliability, security, and scalability.
+
+does this project already have the tech to support multi AI models flow?
+AWS/server/src/config/models.js
+Yes, the project is designed to support a multi-AI model flow. This is evident from the following key components and functionalities:
+
+Provider Configuration:
+
+The project supports multiple AI providers, including Groq, OpenRouter, and Gemini. This is managed in the AWS/server/src/config/models.js file, where each provider has its own configuration and API key handling.
+Dynamic Model Selection:
+
+The getConfiguredModels function in AWS/server/src/config/models.js dynamically selects models based on user and system API keys. This allows for flexibility in choosing which AI model to use for different tasks or users.
+Model Execution Guard:
+
+The modelExecutionGuard.js service in AWS/server/src/services/modelExecutionGuard.js ensures that models are executed with proper failover mechanisms. This is crucial for maintaining availability and reliability in a multi-model environment.
+Rate Limiting:
+
+The project includes rate limiting for API calls to different providers, managed in the providerLimitsService.js service. This helps in preventing abuse and ensures fair usage of resources across multiple models.
+Telemetry and Usage Tracking:
+
+The telemetryService.js service in AWS/server/src/services/telemetryService.js tracks the usage of different models, which is essential for monitoring and optimizing model performance.
+Stream Processing:
+
+The streamService.js service in AWS/server/src/streaming/streamService.js handles the streaming of responses from AI models, ensuring that the flow is smooth and efficient.
+Environment Configuration:
+
+The project uses environment variables to configure different providers, making it easy to switch between different AI models without changing the codebase.
+Example Configuration
+Here is an example of how providers are configured in the models.js file:
+
+const PROVIDERS = [
+  {
+    name: "groq",
+    model: LIVE_PROVIDER_MODELS.groq,
+    create: (apiKey) => new ChatOpenAI({
+      model: LIVE_PROVIDER_MODELS.groq,
+      apiKey,
+      streamUsage: true,
+      configuration: {
+        baseURL: "https://api.groq.com/openai/v1",
+        fetch: createRateLimitFetch("groq")
+      },
+      timeout: 30000,
+      maxRetries: 0
+    })
+  },
+  {
+    name: "openrouter",
+    model: LIVE_PROVIDER_MODELS.openrouter,
+    create: (apiKey) => new ChatOpenAI({
+      model: LIVE_PROVIDER_MODELS.openrouter,
+      apiKey,
+      streamUsage: true,
+      configuration: {
+        baseURL: "https://openrouter.ai/api/v1",
+        fetch: createRateLimitFetch("openrouter")
+      },
+      timeout: 30000,
+      maxRetries: 0
+    })
+  },
+  {
+    name: "gemini",
+    model: LIVE_PROVIDER_MODELS.gemini,
+    create: (apiKey) => new ChatGoogleGenerativeAI({
+      model: LIVE_PROVIDER_MODELS.gemini,
+      apiKey,
+      maxRetries: 0
+    })
+  }
+];
+Dynamic Model Selection
+The getConfiguredModels function dynamically selects models based on user and system API keys:
+
+export async function getConfiguredModels(userId) {
+  const byokModels = [];
+  const systemModels = [];
+
+  for (const provider of PROVIDERS) {
+    const aliases = getProviderAliases(provider.name);
+    let userApiKey = null;
+    if (userId) {
+      for (const name of [provider.name, ...aliases]) {
+        userApiKey = await getDecryptedApiKey(userId, name);
+        if (userApiKey) break;
+      }
+    }
+
+    if (userApiKey) {
+      byokModels.push({
+        provider: provider.name,
+        modelName: provider.model,
+        model: provider.create(userApiKey)
+      });
+    }
+
+    const systemApiKey = getSystemApiKey(provider.name);
+    if (systemApiKey) {
+      systemModels.push({
+        provider: provider.name,
+        modelName: provider.model,
+        model: provider.create(systemApiKey)
+      });
+    }
+  }
+
+  const configured = [...byokModels, ...systemModels];
+  if (configured.length === 0) {
+    throw new Error("NO_AI_PROVIDER_CONFIGURED");
+  }
+
+  return configured;
+}
+Conclusion
+The project is well-equipped to support a multi-AI model flow. It includes dynamic model selection, failover mechanisms, rate limiting, telemetry, and stream processing, making it ready for handling multiple AI models efficiently.
+
+What about the project memory? What was the setup and how its keep user's data persistent?
+The project's memory and data persistence are managed through a combination of PostgreSQL for structured data and vector storage, and various services for handling different aspects of data management and retrieval. Here's a detailed breakdown of how user data is stored and managed:
+
+1. PostgreSQL Database
+The primary database is PostgreSQL, which is used to store structured data such as user information, sessions, and telemetry logs. The database schema includes several tables:
+
+Users Table (users):
+
+Columns: id, email, kms_encrypted_keys, daily_token_limit, created_at, updated_at.
+Description: Stores user information, including encrypted keys for provider access and daily token limits.
+Sessions Table (sessions):
+
+Columns: id, user_id, title, workspace_type, created_at, updated_at.
+Description: Stores session information for each user.
+User System Prompts Table (user_system_prompts):
+
+Columns: id, user_id, scope, agent_target, instruction_text, is_active, created_at.
+Description: Stores system prompts for each user.
+Pending Actions Table (pending_actions):
+
+Columns: id, user_id, session_id, target_agent, action_type, status, supervisor_state, action_payload, estimated_tokens, expires_at, created_at, resolved_at.
+Description: Stores pending actions for each user.
+Document Memories Table (document_memories):
+
+Columns: id, user_id, session_id, source_type, file_name, s3_key, content_chunk, embedding, metadata, created_at.
+Description: Stores document memories, including vector embeddings for knowledge vaults.
+Telemetry Logs Table (telemetry_logs):
+
+Columns: id, user_id, session_id, provider, agent_id, model_name, prompt_tokens, completion_tokens, total_tokens, latency_ms, created_at.
+Description: Stores telemetry data for monitoring AI model usage.
+2. Vector Storage
+The project uses the pgvector extension in PostgreSQL to store vector embeddings. This is particularly useful for the Knowledge Vault, where vectorized representations of documents are stored for efficient retrieval and similarity search.
+
+3. Data Persistence Services
+Several services are responsible for managing data persistence and retrieval:
+
+Key Ring Service (keyRingService.js):
+
+Description: Manages encryption and decryption of provider keys stored in the users table.
+KMS Service (kms.js):
+
+Description: Integrates with AWS KMS for encrypting and decrypting sensitive data.
+Model Execution Guard (modelExecutionGuard.js):
+
+Description: Ensures that models are executed with proper failover mechanisms and rate limiting.
+Provider Limits Service (providerLimitsService.js):
+
+Description: Manages rate limiting for API calls to different providers.
+Quota Guard Service (quotaGuard.js):
+
+Description: Enforces daily token limits for users.
+Telemetry Service (telemetryService.js):
+
+Description: Tracks and stores telemetry data for monitoring AI model usage.
+4. Data Storage Modes
+The project supports two storage modes: S3 and LOCAL. This is managed via the STORAGE_MODE environment variable. The choice of storage mode affects how documents are stored and retrieved.
+
+5. Data Migration and Seeding
+The project includes migrations and seeding scripts to set up the database schema and initial data:
+
+Migrations: Managed in AWS/server/src/db/migrations/, with a total of 12 migrations.
+Seeding: Managed in AWS/server/src/db/seed.js.
+6. Data Retrieval and Search
+The project includes services for retrieving and searching data:
+
+Vector Search (vectorSearch.js):
+Description: Provides functionality for searching document memories using vector embeddings.
+Summary
+The project's memory and data persistence are robustly managed through a combination of PostgreSQL for structured data, vector storage for efficient retrieval, and various services for handling different aspects of data management and retrieval. The project supports both S3 and LOCAL storage modes, ensuring flexibility in data storage and retrieval strategies.
+
+So this project aim to help end-users managed theirs usage more efficiently correct? Putting the correct models for the correct jobs and all. So how can I test this function using free tier APIs key?
+AWS/server/src/config/models.js
+To test the multi-model flow and usage efficiency features using free-tier API keys, you can leverage the project's BYOK (Bring Your Own Key) architecture or the System-wide environment configuration.
+
+The project is specifically configured to use free-tier models by default in AWS/server/src/config/models.js, such as google/gemma-4-31b-it:free via OpenRouter.
+
+1. Setup Free Tier API Keys
+Obtain keys from the following providers (all currently offer free tiers):
+
+OpenRouter: Provides access to various free models (e.g., Gemma, Mistral).
+Groq: Offers high-speed free access to Llama and Mixtral models.
+Google Gemini: Available via Google AI Studio (Gemini 1.5 Flash is free within rate limits).
+2. Configuration Methods
+Option A: System-Wide (via .env)
+Add your keys to AWS/server/.env. The system will use these as the "fallback" for all users.
+
+GROQ_API_KEY=your_groq_key
+OPENROUTER_API_KEY=your_openrouter_key
+GEMINI_API_KEY=your_gemini_key
+Option B: User-Specific (BYOK via API)
+To test the "efficiency" aspect where a user manages their own limits, use the resolved endpoint PUT /api/keys/:provider.
+
+Endpoint: PUT http://localhost:3001/api/keys/groq
+Payload: {"apiKey": "gsk_..."}
+Logic: This stores the key in the users table in the kms_encrypted_keys column (Type: JSONB), encrypted via AWS KMS or the LOCAL_KMS_KEY.
+3. Execution of Test Scripts
+The project includes specific test files to verify model routing and failover without needing the full UI:
+
+Test Model Loading: Run the script defined in AWS/server/package.json:
+
+npm run test:wcm52
+This executes AWS/server/test-wcm52-models.mjs, which verifies if getConfiguredModels(userId) correctly identifies your free keys.
+
+Test Failover Logic: If one free tier key hits a rate limit, the modelExecutionGuard.js is designed to attempt failover.
+
+npm run test:wcm53
+This executes AWS/server/test-wcm53-failover.mjs.
+
+4. Verifying Usage Efficiency
+To see if the project is "managing usage efficiently," monitor the telemetry_logs table. After running a chat via POST /api/chat/stream, check the database:
+
+SELECT 
+    provider, 
+    model_name, 
+    prompt_tokens, 
+    completion_tokens, 
+    latency_ms 
+FROM telemetry_logs 
+ORDER BY created_at DESC;
+Column Types: prompt_tokens (INT), completion_tokens (INT), latency_ms (INT).
+5. Testing "Correct Model for the Job"
+The project uses a Supervisor/Specialist pattern (see AWS/server/src/agents/supervisor.js).
+
+The Supervisor decides which specialist (e.g., architectAgent.js or retrievalAgent.js) to call.
+You can verify this by looking at the agent_id column in telemetry_logs. If the system is working correctly, complex architectural questions should trigger the architect agent, while data lookups trigger the retrieval agent, potentially using different model configurations to save tokens.
+Summary of Files for Inspection:
+Configuration: AWS/server/src/config/models.js
+Failover Logic: AWS/server/src/services/modelExecutionGuard.js
+Quota Enforcement: AWS/server/src/services/quotaGuard.js
+Key Management: AWS/server/src/api/routes/keyRing.js
+Can you help me with this project? Its run everything normally but I can't seem to access to the chatting functions wtith AI model even I already populate the .env with the APIs key. I also input the key into the key page on the project. There is nothing throwing errors and it keep default to "MOCK SPECIALIST RESULT". How can I check for errors?
+Given that the project is running normally and you are not seeing any errors, but the chatting functions with AI models are not working as expected, it's likely that the issue is related to the configuration or the way the keys are being handled. Here are some steps you can take to troubleshoot and resolve the issue:
+
+1. Verify Environment Variables
+Ensure that the environment variables for the API keys are correctly set in your .env file and that they are being picked up by the application.
+
+GROQ_API_KEY=your_groq_key
+OPENROUTER_API_KEY=your_openrouter_key
+GEMINI_API_KEY=your_gemini_key
+2. Check Key Storage
+Verify that the keys are being stored correctly in the database. You can check the users table to ensure that the kms_encrypted_keys column contains the encrypted keys.
+
+SELECT id, email, kms_encrypted_keys FROM users WHERE id = 'your_user_id';
+3. Inspect Key Management Logic
+Check the keyRingService.js and keyRingCrypto.cjs files to ensure that the keys are being decrypted and used correctly.
+
+4. Verify Model Configuration
+Ensure that the models are being configured correctly in the models.js file. Specifically, check the create function for each provider to ensure that the keys are being passed correctly.
+
+const PROVIDERS = [
+  {
+    name: "groq",
+    model: LIVE_PROVIDER_MODELS.groq,
+    create: (apiKey) => new ChatOpenAI({
+      model: LIVE_PROVIDER_MODELS.groq,
+      apiKey,
+      streamUsage: true,
+      configuration: {
+        baseURL: "https://api.groq.com/openai/v1",
+        fetch: createRateLimitFetch("groq")
+      },
+      timeout: 30000,
+      maxRetries: 0
+    })
+  },
+  // other providers
+];
+5. Check Middleware and Authentication
+Ensure that the authentication middleware is correctly verifying the tokens and that the user is authenticated before accessing the chat functions.
+
+6. Debugging the Chat Function
+Add logging to the chat function to see if the keys are being passed correctly and if the models are being instantiated.
+
+app.post('/api/chat/stream', verifyToken, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const session = await getSession(userId);
+    const models = await getConfiguredModels(userId);
+    console.log('Models:', models);
+    // rest of the code
+  } catch (error) {
+    console.error('Error in chat stream:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+7. Check for Mock Data
+Ensure that there is no mock data being returned instead of the actual AI model results. Check the architectAgent.js and retrievalAgent.js files to ensure that they are not returning mock data.
+
+8. Verify Storage Mode
+Ensure that the storage mode is set correctly in the .env file. If you are using S3, make sure that the S3 bucket is correctly configured and that the files are being uploaded and retrieved correctly.
+
+STORAGE_MODE=S3
+9. Check for Rate Limiting
+Ensure that there are no rate limits being applied that might be preventing the chat functions from working. Check the rateLimit.js file to ensure that the rate limits are being applied correctly.
+
+10. Test with Free Tier Keys
+Since you are using free-tier keys, ensure that they are not hitting any rate limits or other restrictions. You can test with different keys to see if the issue persists.
+
+Summary of Files for Inspection:
+Key Management: AWS/server/src/api/routes/keyRing.js, AWS/server/src/services/keyRingCrypto.cjs
+Model Configuration: AWS/server/src/config/models.js
+Chat Function: AWS/server/src/api/routes/stream.js
+Middleware: AWS/server/src/api/middlewares/auth.js
+Rate Limiting: AWS/server/src/api/middlewares/rateLimit.js
+By following these steps, you should be able to identify and resolve the issue with the chatting functions not working as expected.
+
+Your recommendations did not work, the project still default to mock, what commnad can I run to check the project vital?
+The reason you are seeing "MOCK SPECIALIST RESULT" is that the system has a built-in safety toggle to prevent accidental API spend. If MOCK_AGENTS is set to true in your environment, the system bypasses the LLM providers entirely, regardless of whether your keys are valid.
+
+To check the project's "vitals" and force it out of mock mode, run the following commands in your terminal from the AWS/server directory:
+
+1. Check for the Mock Toggle
+Run this command to see if the mock flag is active in your environment:
+
+grep MOCK_AGENTS .env
+Action: If it says MOCK_AGENTS=true, change it to MOCK_AGENTS=false in your .env file and restart the server.
+
+2. Run the Model Configuration Diagnostic
+The project includes a specific test script to verify if the server can "see" your keys and instantiate the real AI models.
+
+npm run test:wcm52
+File executed: AWS/server/test-wcm52-models.mjs
+What to look for: This script will output which providers (Groq, OpenRouter, etc.) are "Active" vs "Mocked." If they still show as mocked here, the server is not reading your .env or the kms_encrypted_keys column in the users table correctly.
+3. Check Database & Key Connectivity
+To ensure the database is reachable and the encryption service (KMS) is working:
+
+node test-wcm56-db.mjs
+What to look for: Ensure the connection to the users table is successful. If the LOCAL_KMS_KEY in your .env is missing or changed, the server won't be able to decrypt the keys you entered in the UI.
+4. Verify the API Health Endpoint
+Check the live status of the running server:
+
+curl -i http://localhost:3001/api/health
+Expected Result: {"status":"ok","timestamp":"..."}. If this fails, the server isn't binding to the port correctly.
+5. Inspect the "Mock" Logic in Code
+If the above tests pass but you still get mocks, the logic is likely being forced in the agent files. Check these two files:
+
+AWS/server/src/agents/specialists/architectAgent.js
+AWS/server/src/agents/specialists/retrievalAgent.js
+Look for a block similar to this:
+
+if (process.env.MOCK_AGENTS === 'true' || !config.apiKey) {
+    return "MOCK SPECIALIST RESULT";
+}
+If config.apiKey is undefined here, it means the keyRingService.js failed to retrieve your key from the users table (Column: kms_encrypted_keys, Type: JSONB).
+
+Summary Checklist:
+Set MOCK_AGENTS=false in AWS/server/.env.
+Set WCM39_MOCK_GRAPH=false in AWS/server/.env.
+Restart the server: npm run dev.
+Run npm run test:wcm52 to confirm "Live" status for your providers.
