@@ -1,6 +1,13 @@
 import { pool } from '../../config/db.js';
 import { embedDocuments } from '../../config/embeddings.js';
 import { createRequire } from 'module';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import {
+  deleteOriginalFile,
+  getStorageMode,
+  uploadOriginalFile
+} from '../../services/s3.js';
 
 const require = createRequire(import.meta.url);
 
@@ -149,10 +156,24 @@ export async function ingestDocument({
   }
 
   const embeddings = await embedDocuments(chunks, { userId });
-  const client = typeof dbClient.connect === 'function' ? await dbClient.connect() : dbClient;
+  const documentId = randomUUID();
+  const extension = path.extname(fileName).toLowerCase();
+  if (!['.pdf', '.txt', '.md'].includes(extension)) {
+    throw new Error('INVALID_FILE_TYPE: Only .pdf, .txt, and .md files are supported.');
+  }
+  const storageMode = getStorageMode();
+  const storageKey = `${userId}/${documentId}${extension}`;
+  await uploadOriginalFile({
+    key: storageKey,
+    buffer,
+    contentType: mimetype
+  });
+
+  let client;
   const isDedicatedClient = typeof dbClient.connect === 'function';
 
   try {
+    client = isDedicatedClient ? await dbClient.connect() : dbClient;
     if (isDedicatedClient) {
       await client.query('BEGIN');
     }
@@ -184,9 +205,13 @@ export async function ingestDocument({
           file_name,
           content_chunk,
           embedding,
-          metadata
+          metadata,
+          document_id,
+          storage_mode,
+          storage_key,
+          s3_key
         )
-        VALUES ($1, $2, $3, $4, $5, $6::vector, $7::jsonb)
+        VALUES ($1, $2, $3, $4, $5, $6::vector, $7::jsonb, $8, $9, $10, $11)
         RETURNING id, file_name, source_type, created_at;
       `;
 
@@ -197,7 +222,16 @@ export async function ingestDocument({
         fileName,
         chunkText,
         vectorLiteral,
-        JSON.stringify(chunkMetadata)
+        JSON.stringify({
+          ...chunkMetadata,
+          documentId,
+          storageMode,
+          storageKey
+        }),
+        documentId,
+        storageMode,
+        storageKey,
+        storageMode === 's3' ? storageKey : null
       ]);
 
       insertedChunks.push(result.rows[0]);
@@ -208,18 +242,36 @@ export async function ingestDocument({
     }
 
     return {
-      documentId: insertedChunks[0]?.id,
+      documentId,
       fileName,
       totalChunks: insertedChunks.length,
+      storageMode,
       chunks: insertedChunks
     };
   } catch (err) {
-    if (isDedicatedClient) {
-      await client.query('ROLLBACK');
+    let rollbackError;
+    if (isDedicatedClient && client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (error) {
+        rollbackError = error;
+      }
+    }
+    let cleanupError;
+    try {
+      await deleteOriginalFile(storageKey, storageMode);
+    } catch (error) {
+      cleanupError = error;
+    }
+    if (rollbackError || cleanupError) {
+      throw new AggregateError(
+        [err, ...[rollbackError, cleanupError].filter(Boolean)],
+        'DOCUMENT_INGESTION_FAILED_WITH_CLEANUP_ERRORS'
+      );
     }
     throw err;
   } finally {
-    if (isDedicatedClient) {
+    if (isDedicatedClient && client) {
       client.release();
     }
   }
