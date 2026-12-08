@@ -5,6 +5,7 @@ import { SessionProvider } from './context/SessionContext.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import ChatArena from './pages/ChatArena.jsx';
 import WorkspaceShell from './layouts/WorkspaceShell.jsx';
+import MonitoringDashboard from './components/MonitoringDashboard.jsx';
 import { apiRequest } from './services/api.js';
 
 function AuthenticatedWorkspace({ health }) {
@@ -295,44 +296,14 @@ function AuthenticatedWorkspace({ health }) {
       )}
 
       {activeView === 'quota' && (
-        <div className="h-full overflow-y-auto p-6">
-          <div className="mx-auto max-w-3xl rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
-            <h2 className="text-lg font-bold text-[#2B2E45]">
-              Quota & Telemetry Guard (WCM-30)
-            </h2>
-            <p className="mt-1 text-xs text-[#767A96]">
-              Executes a guarded call (500 est. tokens) and enforces HTTP 429 once your daily token budget is exhausted.
-            </p>
-
-            <div className="mt-5 flex gap-2.5">
-              <input
-                type="text"
-                value={quotaPrompt}
-                onChange={(e) => setQuotaPrompt(e.target.value)}
-                className="flex-1 rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
-              />
-              <button
-                type="button"
-                disabled={quotaBusy || !quotaPrompt.trim()}
-                onClick={handleQuotaTest}
-                className="cursor-pointer rounded-full bg-[#3A3E59] px-5 py-2 text-xs font-semibold text-white hover:bg-[#4B5072] disabled:opacity-45"
-              >
-                {quotaBusy ? 'Running...' : 'Run Guarded Mock'}
-              </button>
-            </div>
-
-            {quotaError && (
-              <div className="mt-4 rounded-xl border border-[#F5C6CB] bg-[#FFF5F5] px-3.5 py-2.5 text-xs font-medium text-[#B84752]">
-                {quotaError}
-              </div>
-            )}
-            {quotaResult && (
-              <pre className="mt-4 overflow-x-auto rounded-2xl border border-[#E9E6F4] bg-[#FAF9FD] p-4 font-mono text-xs text-[#3C405B]">
-                {JSON.stringify(quotaResult, null, 2)}
-              </pre>
-            )}
-          </div>
-        </div>
+        <MonitoringDashboard
+          quotaPrompt={quotaPrompt}
+          setQuotaPrompt={setQuotaPrompt}
+          quotaBusy={quotaBusy}
+          quotaError={quotaError}
+          quotaResult={quotaResult}
+          onRunQuotaTest={handleQuotaTest}
+        />
       )}
 
       {activeView === 'keys' && (

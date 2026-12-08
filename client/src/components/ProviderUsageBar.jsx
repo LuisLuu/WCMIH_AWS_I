@@ -1,5 +1,11 @@
 ﻿import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Building2, ChevronDown, RefreshCw, Terminal } from 'lucide-react';
+import {
+  AlertTriangle,
+  Building2,
+  ChevronDown,
+  RefreshCw,
+  Terminal,
+} from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 
 const PROVIDER_META = {
@@ -50,7 +56,9 @@ export default function ProviderUsageBar({
 }) {
   const [summary, setSummary] = useState(null);
   const [savedProviders, setSavedProviders] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [summaryError, setSummaryError] = useState('');
+  const [keysError, setKeysError] = useState('');
 
   const isHealthy = String(apiHealth || '').startsWith('OK');
 
@@ -64,6 +72,9 @@ export default function ProviderUsageBar({
 
       if (summaryRes.status === 'fulfilled') {
         setSummary(summaryRes.value);
+        setSummaryError('');
+      } else {
+        setSummaryError(summaryRes.reason?.message || 'Telemetry is unavailable.');
       }
       if (keysRes.status === 'fulfilled') {
         const list = (keysRes.value?.providers || []).map((item) =>
@@ -72,6 +83,9 @@ export default function ProviderUsageBar({
             : String(item?.provider || '').toLowerCase()
         );
         setSavedProviders(list);
+        setKeysError('');
+      } else {
+        setKeysError(keysRes.reason?.message || 'Saved provider keys are unavailable.');
       }
     } finally {
       setLoading(false);
@@ -126,6 +140,7 @@ export default function ProviderUsageBar({
 
   const reservedWidthPct = (unattributedQuota / capacity) * 100;
   const alertProvider = summary?.alertProvider || null;
+  const degradedMessage = summaryError || keysError;
 
   return (
     <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
@@ -149,79 +164,109 @@ export default function ProviderUsageBar({
       </div>
 
       {/* Center: Slim Apple Storage Bar + Conditional Pressure Pill + Hover Popover */}
-      <div className="group relative hidden max-w-xl flex-1 items-center gap-2 md:flex">
-        <button
-          type="button"
-          onClick={onOpenMonitoring}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full border border-[#E5E1F3] bg-[#FAF9FD] px-3 py-1.5 transition-colors hover:border-[#C7BFEA]"
-        >
-          {/* Uncluttered segmented storage bar (zero text inside slices) */}
-          <div className="flex h-2.5 flex-1 overflow-hidden rounded-full bg-[#EAE7F5]">
-            {providerRows.map((row) =>
-              row.tokens > 0 ? (
-                <div
-                  key={row.provider}
-                  style={{
-                    width: `${row.widthPct}%`,
-                    minWidth: '5px',
-                  }}
-                  className={`${row.meta.fillClass} h-full border-r border-white/80 transition-all duration-300 last:border-r-0`}
-                />
-              ) : null
-            )}
-
-            {unattributedQuota > 0 && (
-              <div
-                style={{
-                  width: `${reservedWidthPct}%`,
-                  minWidth: '4px',
-                }}
-                className="h-full border-r border-white/80 bg-[#C7CDDE] transition-all duration-300"
-              />
-            )}
-          </div>
-
-          {/* Single compact total readout */}
-          <span className="shrink-0 font-mono text-[11px] font-semibold text-[#4B4F6B]">
-            {dailyLimit > 0
-              ? `${formatCompact(effectiveUsed)} / ${formatCompact(dailyLimit)}`
-              : `${formatCompact(effectiveUsed)} tok`}
-          </span>
-        </button>
-
-        {/* Conditional Pressure Alert Pill — ONLY visible when >=80% or 429 throttled */}
-        {alertProvider && (
-          <button
-            type="button"
-            onClick={onOpenMonitoring}
-            title={`${alertProvider.provider}: ${alertProvider.limitingLabel}`}
-            className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-              alertProvider.status === 'throttled' || alertProvider.status === 'critical'
-                ? 'border-[#F3B9C0] bg-[#FFF0F1] text-[#B84752]'
-                : 'border-[#F1CD86] bg-[#FFF8E6] text-[#8A5F16]'
-            }`}
+      <div
+        className={`group relative max-w-xl flex-1 items-center gap-2 ${
+          degradedMessage ? 'flex' : 'hidden md:flex'
+        }`}
+      >
+        {degradedMessage ? (
+          <div
+            role="alert"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-[#F1CD86] bg-[#FFF8E6] px-3 py-1.5 text-[11px] font-medium text-[#805B16]"
           >
-            <AlertTriangle className="h-3 w-3 shrink-0" />
-            <span className="capitalize">
-              {PROVIDER_META[alertProvider.provider]?.label || alertProvider.provider}
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              {summaryError
+                ? 'Telemetry unavailable — usage is not current.'
+                : 'Saved provider status unavailable.'}
             </span>
-            <span className="font-mono">
-              {alertProvider.status === 'throttled'
-                ? '429'
-                : `${Math.round(alertProvider.pressurePercent)}%`}
-            </span>
-          </button>
-        )}
+            <button
+              type="button"
+              onClick={fetchMetrics}
+              disabled={loading}
+              className="shrink-0 cursor-pointer rounded-md px-2 py-1 font-semibold underline underline-offset-2 disabled:cursor-wait disabled:opacity-60"
+            >
+              {loading ? 'Retrying…' : 'Retry'}
+            </button>
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onOpenMonitoring}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full border border-[#E5E1F3] bg-[#FAF9FD] px-3 py-1.5 transition-colors hover:border-[#C7BFEA]"
+            >
+              <div className="flex h-2.5 flex-1 overflow-hidden rounded-full bg-[#EAE7F5]">
+                {providerRows.map((row) =>
+                  row.tokens > 0 ? (
+                    <div
+                      key={row.provider}
+                      style={{
+                        width: `${row.widthPct}%`,
+                        minWidth: '5px',
+                      }}
+                      className={`${row.meta.fillClass} h-full border-r border-white/80 transition-all duration-300 last:border-r-0`}
+                    />
+                  ) : null
+                )}
 
-        <button
-          type="button"
-          onClick={fetchMetrics}
-          title="Refresh live telemetry"
-          aria-label="Refresh telemetry"
-          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[#7C809C] transition-colors hover:border-[#E5E1F3] hover:bg-[#FAF9FD] hover:text-[#2B2E45]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-        </button>
+                {unattributedQuota > 0 && (
+                  <div
+                    style={{
+                      width: `${reservedWidthPct}%`,
+                      minWidth: '4px',
+                    }}
+                    className="h-full border-r border-white/80 bg-[#C7CDDE] transition-all duration-300"
+                  />
+                )}
+              </div>
+
+              <span className="shrink-0 font-mono text-[11px] font-semibold text-[#4B4F6B]">
+                {!summary
+                  ? 'Loading usage…'
+                  : dailyLimit > 0
+                    ? `${formatCompact(effectiveUsed)} / ${formatCompact(dailyLimit)}`
+                    : `${formatCompact(effectiveUsed)} tok`}
+              </span>
+            </button>
+
+            {alertProvider && (
+              <button
+                type="button"
+                onClick={onOpenMonitoring}
+                title={`${alertProvider.provider}: ${alertProvider.limitingLabel}`}
+                className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                  alertProvider.status === 'throttled' ||
+                  alertProvider.status === 'critical'
+                    ? 'border-[#F3B9C0] bg-[#FFF0F1] text-[#B84752]'
+                    : 'border-[#F1CD86] bg-[#FFF8E6] text-[#8A5F16]'
+                }`}
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <span className="capitalize">
+                  {PROVIDER_META[alertProvider.provider]?.label ||
+                    alertProvider.provider}
+                </span>
+                <span className="font-mono">
+                  {alertProvider.status === 'throttled'
+                    ? '429'
+                    : `${Math.round(alertProvider.pressurePercent)}%`}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={fetchMetrics}
+              title="Refresh live telemetry"
+              aria-label="Refresh telemetry"
+              disabled={loading}
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[#7C809C] transition-colors hover:border-[#E5E1F3] hover:bg-[#FAF9FD] hover:text-[#2B2E45] disabled:cursor-wait disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              />
+            </button>
 
         {/* Progressive-Disclosure Hover Popover (Apple Storage + Native Free-Tier Caps) */}
         <div className="pointer-events-none absolute left-0 top-full z-30 mt-2 hidden w-[360px] rounded-2xl border border-[#E4E0F2] bg-white p-4 text-xs shadow-xl group-hover:block">
@@ -305,6 +350,8 @@ export default function ProviderUsageBar({
             Click the bar to open full Monitoring & cap breakdown.
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Right: Style Selector */}
