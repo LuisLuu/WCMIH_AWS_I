@@ -6,13 +6,16 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "test:wcm52": "node test-wcm52-models.mjs",
-    "test:wcm53": "node test-wcm53-failover.mjs",
-    "test:wcm54": "node test-wcm54-storage.mjs",
-    "test:wcm44": "node test-wcm44-sessions.mjs",
+    "test": "npm run test:auth && npm run test:vault && npm run test:hitl && npm run test:wcm53 && npm run test:wcm54",
+    "test:wcm52": "node tests/test-wcm52-models.mjs",
+    "test:wcm53": "node tests/test-wcm53-failover.mjs",
+    "test:wcm54": "node tests/test-wcm54-storage.mjs",
+    "test:wcm44": "node tests/test-wcm44-sessions.mjs",
     "db:migrate": "node src/db/migrate.js",
-    "db:seed": "node src/db/seed.js"
+    "db:seed": "node src/db/seed.js",
+    "test:auth": "node tests/test-wcm43-auth.mjs",
+    "test:vault": "node tests/test-vault-http.mjs",
+    "test:hitl": "node tests/test-wcm44-sessions.mjs"
   },
   "keywords": [],
   "author": "",
