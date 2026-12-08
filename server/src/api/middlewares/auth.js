@@ -10,6 +10,7 @@ const WEAK_SECRETS = new Set([
   'dev-secret',
   'supersecret',
   'password',
+  'local-dev-jwt-secret-key-change-in-prod',
 ]);
 
 let warnedWeakDevSecret = false;
@@ -23,7 +24,12 @@ export function getJwtSecret() {
   }
 
   const isProd = process.env.NODE_ENV === 'production';
-  const isWeak = secret.length < 32 || WEAK_SECRETS.has(secret.toLowerCase());
+  const normalizedSecret = secret.toLowerCase();
+
+const isWeak =
+  secret.length < 32 ||
+  WEAK_SECRETS.has(normalizedSecret) ||
+  normalizedSecret.startsWith('local-dev-');
 
   if (isProd && isWeak) {
     throw new Error(
