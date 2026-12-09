@@ -10,3 +10,4 @@ client/dist/
 
 # Local dependencies
 client/node_modules/
+.vite/
