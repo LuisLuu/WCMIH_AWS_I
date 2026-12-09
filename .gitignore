@@ -9,4 +9,4 @@ server/storage/
 client/dist/
 
 # Local dependencies
-client/node_modules/
+client/node_modules/.env.prod
