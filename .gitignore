@@ -11,3 +11,4 @@ client/dist/
 # Local dependencies
 client/node_modules/
 .vite/
+client/node_modules/.env.prod
