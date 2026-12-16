@@ -17,9 +17,12 @@
   cleanup.unref?.();
 
   return function rateLimitMiddleware(req, res, next) {
-    if (process.env.DISABLE_RATE_LIMIT === 'true') {
-      return next();
-    }
+  if (
+  process.env.NODE_ENV !== 'production' &&
+  process.env.DISABLE_RATE_LIMIT === 'true'
+) {
+  return next();
+}
 
     const now = Date.now();
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
