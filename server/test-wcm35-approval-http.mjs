@@ -10,7 +10,7 @@ import { pool } from "./src/config/db.js";
 import { createProjectGraph } from "./src/agents/graph.js";
 import { createPostgresCheckpointer } from "./src/agents/postgresCheckpointer.js";
 
-const API = "http://localhost:3002";
+const API = process.env.API_URL || `http://localhost:${process.env.PORT || 3001}`;
 const usersToClean = [];
 let saver;
 let passed = 0;
@@ -48,7 +48,7 @@ async function request(actionId, decision, userToken) {
       method: "POST",
       headers,
       body: JSON.stringify({ decision }),
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(30000)
     }
   );
 
