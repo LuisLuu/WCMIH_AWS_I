@@ -64,7 +64,9 @@ export async function invokeArchitectAgent(prompt, options = {}) {
     content: answer,
     usageResponse,
     provider,
-    modelName
+    modelName,
+    latencyMs,
+    ttftMs
   } = await executeModelWithFailover({
     userId: options.userId,
     execute: async ({ model }) => collectModelStream(model, messages)
@@ -76,9 +78,12 @@ export async function invokeArchitectAgent(prompt, options = {}) {
       modelName,
       userId: options.userId,
       sessionId: options.taskId,
-      agentId: "architect"
+      agentId: "architect",
+      latencyMs,
+      ttftMs
     });
   }
+  
   return {
     specialist: 'architect',
     answer,

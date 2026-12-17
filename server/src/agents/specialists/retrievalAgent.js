@@ -187,7 +187,9 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     content: answer,
     usageResponse,
     provider,
-    modelName
+    modelName,
+    latencyMs,
+    ttftMs
   } = await executeModelWithFailover({
     userId,
     execute: async ({ model }) => collectModelStream(model, messages)
@@ -199,9 +201,12 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
       modelName,
       userId,
       sessionId,
-      agentId: "retrieval"
+      agentId: "retrieval",
+      latencyMs,
+      ttftMs
     });
   }
+
   // ── Step 5: Return structured result ──────────────────────────────────────
   return {
     answer,

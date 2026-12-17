@@ -130,7 +130,8 @@ export async function routeIntent(
     new SystemMessage(SYSTEM_PROMPT),
     new HumanMessage(prompt)
   ];
-  const executeForModel = async (modelInstance) => {
+  
+const executeForModel = async (modelInstance) => {
     if (typeof modelInstance.withStructuredOutput !== "function") {
       throw new Error("Supervisor model does not support structured output");
     }
@@ -142,10 +143,16 @@ export async function routeIntent(
 
     let response;
     let decision;
-    const usageResponses = [];
+    const usageEntries = [];
+    const initialStartedAt = performance.now();
     try {
       response = await structuredModel.invoke(messages);
-      if (response?.raw) usageResponses.push(response.raw);
+      if (response?.raw) {
+        usageEntries.push({
+          response: response.raw,
+          latencyMs: Math.max(1, Math.round(performance.now() - initialStartedAt))
+        });
+      }
       const parsed = response?.parsed ?? response;
       const result = escalationSchema.safeParse(parsed);
       if (result.success) {
@@ -167,6 +174,7 @@ export async function routeIntent(
         response?.raw ??
         response?.parsed ??
         response;
+      const repairStartedAt = performance.now();
       const repairResponse = await modelInstance.invoke([
         ...messages,
         new AIMessage(
@@ -179,10 +187,14 @@ export async function routeIntent(
           "mode must be DIRECT or ESCALATE; targetModel must be free or premium; specialist must be general, coding, database, retrieval, infrastructure, or architect; steps must contain at most 8 non-empty strings."
         )
       ]);
+      const repairLatencyMs = Math.max(1, Math.round(performance.now() - repairStartedAt));
       const repairedText = typeof repairResponse?.content === "string"
         ? repairResponse.content
         : JSON.stringify(repairResponse);
-      usageResponses.push(repairResponse);
+      usageEntries.push({
+        response: repairResponse,
+        latencyMs: repairLatencyMs
+      });
       let repaired;
       try {
         repaired = JSON.parse(
@@ -198,7 +210,7 @@ export async function routeIntent(
         decision = repairedResult.data;
       }
     }
-    return { decision, response, usageResponses };
+    return { decision, response, usageEntries };
   };
 
   let result;
@@ -216,22 +228,23 @@ export async function routeIntent(
   const modelName = result.modelName ?? model?.modelName;
 
   if (userId && provider && provider !== "mock") {
-    const usageResponses = result.usageResponses?.length
-      ? result.usageResponses
-      : response?.raw
-        ? [response.raw]
-        : [];
-    for (const usageResponse of usageResponses) {
-      await recordProviderUsage({
-        response: usageResponse,
-        provider,
-        modelName,
-        userId,
-        sessionId: taskId,
-        agentId: "supervisor"
-      });
-    }
+  const usageEntries = result.usageEntries?.length
+    ? result.usageEntries
+    : response?.raw
+      ? [{ response: response.raw, latencyMs: null }]
+      : [];
+  for (const entry of usageEntries) {
+    await recordProviderUsage({
+      response: entry.response,
+      provider,
+      modelName,
+      userId,
+      sessionId: taskId,
+      agentId: "supervisor",
+      latencyMs: entry.latencyMs
+    });
   }
+}
 
   if (decision.mode === "DIRECT") {
     return {
