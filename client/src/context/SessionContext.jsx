@@ -62,6 +62,7 @@ export function SessionProvider({ children }) {
 
   useEffect(() => {
     if (!user) {
+      sessionStorage.removeItem('pv_active_session_id');
       setSessions([]);
       setActiveSessionId(null);
       setMessages([]);
@@ -81,9 +82,11 @@ export function SessionProvider({ children }) {
         setSessions(list);
 
         if (list.length > 0) {
-          // Prioritize hydrating the most recent thread (ORDER BY updated_at DESC)
-          await selectSession(list[0].id);
+          const savedId = sessionStorage.getItem('pv_active_session_id');
+          const target = list.find((s) => s.id === savedId) || list[0];
+          await selectSession(target.id);
         } else {
+          sessionStorage.removeItem('pv_active_session_id');
           setActiveSessionId(null);
           setMessages([]);
           setPendingApproval(null);
@@ -101,6 +104,12 @@ export function SessionProvider({ children }) {
     };
   }, [user, selectSession]);
 
+  useEffect(() => {
+    if (activeSessionId) {
+      sessionStorage.setItem('pv_active_session_id', activeSessionId);
+    }
+  }, [activeSessionId]);
+  
   const createSession = useCallback(async () => {
     setSessionError('');
     const data = await apiRequest('/api/sessions', {
