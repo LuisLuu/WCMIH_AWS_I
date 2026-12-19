@@ -98,10 +98,11 @@ async function ensureSessionForStream({ userId, requestedSessionId, prompt }) {
 
 async function saveSessionMessage({ sessionId, role, content, agent = null, metadata = {} }) {
   if (!content || !content.trim()) return;
+  const safeMetadata = metadata && typeof metadata === "object" ? metadata : {};
   await pool.query(
     `INSERT INTO session_messages (session_id, role, content, agent, metadata)
      VALUES ($1, $2, $3, $4, $5::jsonb)`,
-    [sessionId, role, content, agent, JSON.stringify(metadata)]
+    [sessionId, role, content, agent, JSON.stringify(safeMetadata)]
   );
   await pool.query(
     `UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
@@ -116,8 +117,19 @@ async function createPendingActionRecord({
   specialist,
   targetModel,
   steps,
+  rationale = null,
+  subtasks = [],
   stateValues
 }) {
+  const safeSteps = Array.isArray(steps) ? steps : [];
+  const safeRationale =
+    typeof rationale === "string"
+      ? rationale
+      : (typeof stateValues?.rationale === "string" ? stateValues.rationale : null);
+  const safeSubtasks = Array.isArray(subtasks)
+    ? subtasks
+    : (Array.isArray(stateValues?.subtasks) ? stateValues.subtasks : []);
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -147,7 +159,13 @@ async function createPendingActionRecord({
         threadId,
         "ESCALATED_EXECUTION",
         specialist || "general",
-        JSON.stringify({ prompt, targetModel, steps }),
+        JSON.stringify({
+          prompt,
+          targetModel,
+          steps: safeSteps,
+          rationale: safeRationale,
+          subtasks: safeSubtasks
+        }),
         JSON.stringify(stateValues || {}),
         500
       ]
@@ -161,7 +179,9 @@ async function createPendingActionRecord({
       expiresAt: rows[0].expires_at,
       specialist,
       targetModel,
-      steps
+      steps: safeSteps,
+      rationale: safeRationale,
+      subtasks: safeSubtasks
     };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -169,7 +189,9 @@ async function createPendingActionRecord({
     return {
       specialist,
       targetModel,
-      steps
+      steps: safeSteps,
+      rationale: safeRationale,
+      subtasks: safeSubtasks
     };
   } finally {
     client.release();
@@ -365,8 +387,11 @@ export function createStreamRouter({
 
   let assistantBuffer = "";
   let assistantAgent = "specialist";
+  let lastOrchestratorDecision = null;
   let actualTokensUsed = 0;
   let sawUsageSpan = false;
+  const capturedSpans = [];
+  const streamStartedAt = performance.now();
 
   const settleStreamQuota = async ({ failedOrCancelled = false, awaitingApproval = false } = {}) => {
     if (quotaSettled || quotaReservation.reservedTokens <= 0 || !quotaModelName) {
@@ -403,7 +428,9 @@ export function createStreamRouter({
 
     const send = async (event, data) => {
       if (controller.signal.aborted) return;
-      if (event === "token" && typeof data?.content === "string") {
+      if (event === "orchestrator_decision" && data && typeof data === "object") {
+        lastOrchestratorDecision = data;
+      } else if (event === "token" && typeof data?.content === "string") {
         assistantBuffer += data.content;
         if (data.agent) assistantAgent = data.agent;
       } else if (event === "failover") {
@@ -434,6 +461,9 @@ export function createStreamRouter({
               if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
                 actualTokensUsed += span.totalTokens;
                 sawUsageSpan = true;
+              }
+              if (span && typeof span === "object") {
+                capturedSpans.push(span);
               }
               return send("model_span", span);
             },
@@ -472,11 +502,28 @@ export function createStreamRouter({
     });
 
     if (result.status === "completed" && !controller.signal.aborted && assistantBuffer.trim()) {
+      const finalDecision = result.orchestratorDecision ?? lastOrchestratorDecision ?? null;
+      const finalSubtaskResults = Array.isArray(result.subtaskResults)
+        ? result.subtaskResults
+        : [];
+      const modelSpan =
+        capturedSpans.length > 0
+          ? capturedSpans[capturedSpans.length - 1]
+          : null;
+      const assistantMetadata = {
+        ...(finalDecision ? { orchestratorDecision: finalDecision } : {}),
+        ...(finalSubtaskResults.length > 0 ? { subtaskResults: finalSubtaskResults } : {}),
+        ...(modelSpan ? { modelSpan } : {}),
+        ...(capturedSpans.length > 0 ? { modelSpans: capturedSpans } : {}),
+        latencyMs: Math.max(0, Math.round(performance.now() - streamStartedAt))
+      };
+
       await saveSessionMessage({
         sessionId,
         role: "assistant",
         content: assistantBuffer,
-        agent: assistantAgent
+        agent: assistantAgent,
+        metadata: assistantMetadata
       }).catch((err) =>
         console.error("[stream] Failed to persist assistant message:", err.message)
       );

@@ -85,7 +85,8 @@ export function createActionsRouter({
 
     const { rows } = await client.query(
       `SELECT pa.id, pa.session_id, pa.status, pa.expires_at,
-              pa.action_payload, pa.estimated_tokens
+              pa.target_agent, pa.action_payload, pa.supervisor_state,
+              pa.estimated_tokens
        FROM pending_actions pa
        JOIN sessions s ON s.id = pa.session_id
        WHERE pa.id = $1
@@ -276,6 +277,96 @@ export function createActionsRouter({
         ? "Execution rejected by operator. Specialist agent remained dormant."
         : (result.output || "Approved action completed.");
 
+    const actionPayload = action?.action_payload && typeof action.action_payload === "object"
+      ? action.action_payload
+      : {};
+    const supervisorState = action?.supervisor_state && typeof action.supervisor_state === "object"
+      ? action.supervisor_state
+      : {};
+    const snapshotValues = snapshot?.values && typeof snapshot.values === "object"
+      ? snapshot.values
+      : {};
+
+    const resolvedRationale =
+      typeof result?.rationale === "string"
+        ? result.rationale
+        : typeof snapshotValues.rationale === "string"
+          ? snapshotValues.rationale
+          : typeof actionPayload.rationale === "string"
+            ? actionPayload.rationale
+            : typeof supervisorState.rationale === "string"
+              ? supervisorState.rationale
+              : null;
+
+    const resolvedSteps =
+      Array.isArray(result?.steps) && result.steps.length > 0
+        ? result.steps
+        : Array.isArray(snapshotValues.steps) && snapshotValues.steps.length > 0
+          ? snapshotValues.steps
+          : Array.isArray(actionPayload.steps)
+            ? actionPayload.steps
+            : Array.isArray(supervisorState.steps)
+              ? supervisorState.steps
+              : [];
+
+    const resolvedSubtasks =
+      Array.isArray(result?.subtasks) && result.subtasks.length > 0
+        ? result.subtasks
+        : Array.isArray(snapshotValues.subtasks) && snapshotValues.subtasks.length > 0
+          ? snapshotValues.subtasks
+          : Array.isArray(actionPayload.subtasks)
+            ? actionPayload.subtasks
+            : Array.isArray(supervisorState.subtasks)
+              ? supervisorState.subtasks
+              : [];
+
+    const orchestratorDecision = {
+      mode:
+        result?.mode ??
+        snapshotValues.mode ??
+        supervisorState.mode ??
+        "ESCALATE",
+      specialist:
+        result?.specialist ??
+        snapshotValues.specialist ??
+        action?.target_agent ??
+        supervisorState.specialist ??
+        "general",
+      targetModel:
+        decision === "DOWNGRADE"
+          ? "free"
+          : (result?.targetModel ??
+              snapshotValues.targetModel ??
+              actionPayload.targetModel ??
+              supervisorState.targetModel ??
+              "premium"),
+      decision,
+      rationale: resolvedRationale,
+      steps: resolvedSteps,
+      subtasks: resolvedSubtasks
+    };
+
+    const subtaskResults =
+      decision === "REJECT"
+        ? []
+        : Array.isArray(result?.subtaskResults)
+          ? result.subtaskResults
+          : [];
+
+    const persistedMetadata = {
+      actionId,
+      decision,
+      targetModel:
+        decision === "DOWNGRADE"
+          ? "free"
+          : (result.targetModel ?? null),
+      orchestratorDecision,
+      ...(subtaskResults.length > 0 ? { subtaskResults } : {}),
+      ...(modelSpan ? { modelSpan } : {}),
+      ...(normalizedSpans.length > 0 ? { modelSpans: normalizedSpans } : {}),
+      ...(decision === "REJECT" ? {} : { latencyMs: executionLatencyMs })
+    };
+
     await client.query(
       `INSERT INTO session_messages (session_id, role, content, agent, metadata)
        VALUES ($1, $2, $3, $4, $5::jsonb)`,
@@ -284,12 +375,7 @@ export function createActionsRouter({
         decision === "REJECT" ? "system" : "assistant",
         persistedContent,
         result.specialist ?? "specialist",
-        JSON.stringify({
-          actionId,
-          decision,
-          targetModel: result.targetModel ?? null,
-          ...(modelSpan ? { modelSpan } : {})
-        })
+        JSON.stringify(persistedMetadata)
       ]
     );
 
@@ -324,11 +410,13 @@ export function createActionsRouter({
       threadId: String(action.session_id),
       decision,
       specialist: result.specialist ?? null,
-      targetModel: result.targetModel ?? null,
+      targetModel:
+        decision === "DOWNGRADE"
+          ? "free"
+          : (result.targetModel ?? null),
       output: result.output ?? null,
-      ...(Array.isArray(result.subtaskResults) && result.subtaskResults.length > 0
-        ? { subtaskResults: result.subtaskResults }
-        : {}),
+      orchestratorDecision,
+      ...(subtaskResults.length > 0 ? { subtaskResults } : {}),
       modelSpan,
       modelSpans: normalizedSpans,
       latencyMs: decision === "REJECT" ? null : executionLatencyMs
