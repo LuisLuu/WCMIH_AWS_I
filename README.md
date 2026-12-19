@@ -77,11 +77,13 @@ With PostgreSQL running (`docker compose up -d postgres`):
 # Frontend production build
 npm --prefix client run build
 
-# Full 15-suite Wave 1-3 backend regression sweep
+# Organized 19-suite deterministic backend test & regression sweep
+npm --prefix server test
 npm --prefix server run test:regression
 ```
 
-Individual Wave 2/3 suites can also be run directly from `server/`:
+Individual suites in `server/tests/` can also be run directly from `server/`:
+- `node tests/test-vault-http.mjs` & `node tests/test-track2-integration.mjs` (Knowledge Vault HTTP contracts, ingestion & multi-agent HITL)
 - `node tests/test-wcm62-http.mjs` & `node tests/test-wcm62-provider-priority.mjs` (provider priority & routing)
 - `node tests/test-wcm69-quota-gating.mjs` (tier-aware daily quota gating & HITL reconciliation)
 - `node tests/test-wcm72-stream-hardening.mjs` (AbortSignal propagation & SSE resilience)
@@ -89,6 +91,6 @@ Individual Wave 2/3 suites can also be run directly from `server/`:
 
 ## Additional Docs
 
-- End-to-end demo walkthrough: [Work_tracks/DEMO_RUNBOOK.md](Work_tracks/DEMO_RUNBOOK.md)
+- End-to-end demo walkthrough: [docs/DEMO_RUNBOOK.md](docs/DEMO_RUNBOOK.md)
 - Production/staging Caddy + Docker Compose deployment: [infrastructure/README.md](infrastructure/README.md)
 - Local API & encryption test notes: [server/SECURITY_TESTING.md](server/SECURITY_TESTING.md)
