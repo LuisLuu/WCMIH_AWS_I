@@ -6,6 +6,7 @@ import {
   Code2,
   FileText,
   GripVertical,
+  Layers,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -18,6 +19,11 @@ import { API_URL, apiRequest, streamChat } from '../services/api.js';
 import { useSessions } from '../context/SessionContext.jsx';
 import ProgressionPane from '../components/ProgressionPane.jsx';
 import MarkdownMessage from '../components/MarkdownMessage.jsx';
+import OrchestratorDecisionCard, {
+  formatSpecialistLabel,
+  normalizeSubtask,
+  resolveSubtaskEffectiveTier,
+} from '../components/OrchestratorDecisionCard.jsx';
 
 const QUICKSTARTS = [
   {
@@ -87,6 +93,82 @@ function buildModelSpanEntry(span, fallbackAgent = 'specialist') {
   };
 }
 
+function extractMessageDecision(msg) {
+  const meta = msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : null;
+  const raw =
+    meta?.orchestratorDecision && typeof meta.orchestratorDecision === 'object'
+      ? meta.orchestratorDecision
+      : null;
+  if (!raw) return null;
+  return {
+    ...raw,
+    decision: raw.decision ?? meta.decision ?? null,
+    targetModel: meta.targetModel ?? raw.targetModel ?? null,
+  };
+}
+
+function extractMessageSubtaskResults(msg) {
+  const meta = msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : null;
+  return Array.isArray(meta?.subtaskResults) ? meta.subtaskResults : undefined;
+}
+
+function buildResolvedOrchestratorDecision(data, resolvedApproval, decision) {
+  const fromData =
+    data?.orchestratorDecision && typeof data.orchestratorDecision === 'object'
+      ? data.orchestratorDecision
+      : null;
+
+  const hasApprovalContext = Boolean(
+    resolvedApproval &&
+      (resolvedApproval.specialist ||
+        resolvedApproval.rationale ||
+        (Array.isArray(resolvedApproval.steps) && resolvedApproval.steps.length > 0) ||
+        (Array.isArray(resolvedApproval.subtasks) && resolvedApproval.subtasks.length > 0))
+  );
+
+  if (!fromData && !hasApprovalContext) return null;
+
+  const steps =
+    Array.isArray(fromData?.steps) && fromData.steps.length > 0
+      ? fromData.steps
+      : Array.isArray(data?.steps) && data.steps.length > 0
+        ? data.steps
+        : Array.isArray(resolvedApproval?.steps)
+          ? resolvedApproval.steps
+          : [];
+
+  const subtasks =
+    Array.isArray(fromData?.subtasks) && fromData.subtasks.length > 0
+      ? fromData.subtasks
+      : Array.isArray(data?.subtasks) && data.subtasks.length > 0
+        ? data.subtasks
+        : Array.isArray(resolvedApproval?.subtasks)
+          ? resolvedApproval.subtasks
+          : [];
+
+  return {
+    mode: fromData?.mode || 'ESCALATE',
+    specialist:
+      data?.specialist ||
+      fromData?.specialist ||
+      resolvedApproval?.specialist ||
+      'general',
+    targetModel:
+      data?.targetModel ||
+      (decision === 'DOWNGRADE'
+        ? 'free'
+        : fromData?.targetModel || resolvedApproval?.targetModel || 'premium'),
+    decision,
+    rationale:
+      fromData?.rationale ??
+      (typeof data?.rationale === 'string' ? data.rationale : null) ??
+      resolvedApproval?.rationale ??
+      null,
+    steps,
+    subtasks,
+  };
+}
+
 export default function ChatArena({
   progressionStyle = 'terminal',
   onUsageUpdated,
@@ -109,6 +191,7 @@ export default function ChatArena({
   const [preferredProvider, setPreferredProvider] = useState('gemini');
   const [status, setStatus] = useState('idle');
   const [streamingText, setStreamingText] = useState('');
+  const [streamingDecision, setStreamingDecision] = useState(null);
   const [turnTraces, setTurnTraces] = useState([]);
   const [paneOpen, setPaneOpen] = useState(true);
   const [chatWidthPct, setChatWidthPct] = useState(60);
@@ -130,6 +213,7 @@ export default function ChatArena({
       activeRef.current = null;
     }
     setStreamingText('');
+    setStreamingDecision(null);
     setTurnTraces([]);
     setError('');
     setStatus(pendingApproval ? 'awaiting_approval' : 'idle');
@@ -147,7 +231,7 @@ export default function ChatArena({
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingText, pendingApproval]);
+  }, [messages, streamingText, streamingDecision, pendingApproval]);
 
   useEffect(() => {
     return () => {
@@ -210,6 +294,7 @@ export default function ChatArena({
     setPrompt('');
     setError('');
     setStreamingText('');
+    setStreamingDecision(null);
     setStatus('streaming');
     setPaneOpen(true);
 
@@ -250,6 +335,8 @@ export default function ChatArena({
 
     let accumulated = '';
     let assistantAgent = 'specialist';
+    let liveOrchestratorDecision = null;
+    let liveSubtaskResults = null;
 
     try {
       const response = await streamChat({
@@ -388,6 +475,13 @@ export default function ChatArena({
             }));
           }
 
+          if (event === 'orchestrator_decision') {
+            if (data && typeof data === 'object') {
+              liveOrchestratorDecision = data;
+              setStreamingDecision(data);
+            }
+          }
+
           if (event === 'token') {
             accumulated += data.content || '';
             if (data.agent) assistantAgent = data.agent;
@@ -395,7 +489,24 @@ export default function ChatArena({
           }
 
           if (event === 'approval_required') {
-            setPendingApproval(data);
+            const enrichedApproval = {
+              ...data,
+              rationale: data.rationale ?? liveOrchestratorDecision?.rationale ?? null,
+              subtasks:
+                Array.isArray(data.subtasks) && data.subtasks.length > 0
+                  ? data.subtasks
+                  : Array.isArray(liveOrchestratorDecision?.subtasks)
+                    ? liveOrchestratorDecision.subtasks
+                    : [],
+              steps:
+                Array.isArray(data.steps) && data.steps.length > 0
+                  ? data.steps
+                  : Array.isArray(liveOrchestratorDecision?.steps)
+                    ? liveOrchestratorDecision.steps
+                    : [],
+            };
+            setStreamingDecision(null);
+            setPendingApproval(enrichedApproval);
             setStatus('awaiting_approval');
             updateTurn(turnId, (turn) => ({
               ...turn,
@@ -410,6 +521,7 @@ export default function ChatArena({
             const totalLatencyMs = Math.round(performance.now() - turnStartedAt);
             if (data.status === 'awaiting_approval') {
               setStatus('awaiting_approval');
+              setStreamingDecision(null);
             } else {
               setStatus('completed');
               updateTurn(turnId, (turn) => ({
@@ -417,6 +529,13 @@ export default function ChatArena({
                 status: 'completed',
                 totalLatencyMs,
               }));
+              const finalDecision =
+                (data.orchestratorDecision && typeof data.orchestratorDecision === 'object'
+                  ? data.orchestratorDecision
+                  : null) || liveOrchestratorDecision;
+              const finalSubtaskResults = Array.isArray(data.subtaskResults)
+                ? data.subtaskResults
+                : liveSubtaskResults;
               if (accumulated.trim()) {
                 setMessages((prev) => [
                   ...prev,
@@ -425,11 +544,22 @@ export default function ChatArena({
                     role: 'assistant',
                     content: accumulated,
                     agent: assistantAgent,
+                    ...(finalDecision || (Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0)
+                      ? {
+                          metadata: {
+                            ...(finalDecision ? { orchestratorDecision: finalDecision } : {}),
+                            ...(Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0
+                              ? { subtaskResults: finalSubtaskResults }
+                              : {}),
+                          },
+                        }
+                      : {}),
                     created_at: new Date().toISOString(),
                   },
                 ]);
                 setStreamingText('');
               }
+              setStreamingDecision(null);
               refreshSessions();
               onUsageUpdated?.();
             }
@@ -438,6 +568,7 @@ export default function ChatArena({
           if (event === 'cancelled') {
             terminalEvent = true;
             setStatus('cancelled');
+            setStreamingDecision(null);
             updateTurn(turnId, (turn) => ({
               ...turn,
               status: 'cancelled',
@@ -448,6 +579,7 @@ export default function ChatArena({
           if (event === 'error') {
             terminalEvent = true;
             setStatus('error');
+            setStreamingDecision(null);
             const msg = data.message || data.code || 'Stream failed.';
             setError(msg);
             if (
@@ -475,6 +607,7 @@ export default function ChatArena({
       }
 
       if (!terminalEvent) {
+        setStreamingDecision(null);
         if (task.stopRequested) {
           setStatus('cancelled');
         } else {
@@ -483,6 +616,7 @@ export default function ChatArena({
         }
       }
     } catch (err) {
+      setStreamingDecision(null);
       if (task.stopRequested || err.name === 'AbortError') {
         setStatus('cancelled');
       } else {
@@ -634,17 +768,33 @@ export default function ChatArena({
           ? 'Execution rejected by operator. Specialist agent remained dormant.'
           : data.output || 'Approved action completed.';
 
+      const resolvedOrchestratorDecision = buildResolvedOrchestratorDecision(
+        data,
+        resolvedApproval,
+        decision
+      );
+      const resolvedSubtaskResults =
+        decision === 'REJECT'
+          ? undefined
+          : Array.isArray(data.subtaskResults) && data.subtaskResults.length > 0
+            ? data.subtaskResults
+            : undefined;
+
       setMessages((prev) => [
         ...prev,
         {
           id: `local-decision-${Date.now()}`,
           role: decision === 'REJECT' ? 'system' : 'assistant',
           content: replyText,
-          agent: data.specialist || 'specialist',
+          agent: data.specialist || resolvedApproval?.specialist || 'specialist',
           metadata: {
             decision,
             targetModel: data.targetModel,
             ...(data.modelSpan ? { modelSpan: data.modelSpan } : {}),
+            ...(resolvedOrchestratorDecision
+              ? { orchestratorDecision: resolvedOrchestratorDecision }
+              : {}),
+            ...(resolvedSubtaskResults ? { subtaskResults: resolvedSubtaskResults } : {}),
           },
           created_at: new Date().toISOString(),
         },
@@ -704,7 +854,8 @@ export default function ChatArena({
   }
 
   const busy = ['streaming', 'stopping'].includes(status);
-  const isEmpty = messages.length === 0 && !streamingText && !pendingApproval;
+  const isEmpty =
+    messages.length === 0 && !streamingText && !streamingDecision && !pendingApproval;
   const showSplitPane = !isEmpty && paneOpen;
 
   const composerBlock = (
@@ -916,30 +1067,55 @@ export default function ChatArena({
                   const isSystem = msg.role === 'system';
 
                   if (isSystem) {
+                    const sysDecision = extractMessageDecision(msg);
+                    const sysSubtaskResults = extractMessageSubtaskResults(msg);
                     return (
-                      <div
-                        key={msg.id}
-                        className="mx-auto flex items-center gap-2 rounded-full border border-[#F3D2D6] bg-[#FFF6F7] px-4 py-1.5 text-xs font-medium text-[#A94452]"
-                      >
-                        <XCircle className="h-3.5 w-3.5 shrink-0" />
-                        <span>{msg.content}</span>
+                      <div key={msg.id} className="flex flex-col items-center gap-2">
+                        {sysDecision && (
+                          <div className="w-full max-w-[88%]">
+                            <OrchestratorDecisionCard
+                              decision={sysDecision}
+                              subtaskResults={sysSubtaskResults}
+                              defaultExpanded={false}
+                            />
+                          </div>
+                        )}
+                        <div className="mx-auto flex items-center gap-2 rounded-full border border-[#F3D2D6] bg-[#FFF6F7] px-4 py-1.5 text-xs font-medium text-[#A94452]">
+                          <XCircle className="h-3.5 w-3.5 shrink-0" />
+                          <span>{msg.content}</span>
+                        </div>
                       </div>
                     );
                   }
 
+                  if (isUser) {
+                    return (
+                      <div key={msg.id} className="flex justify-end">
+                        <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#3A3E59] px-4 py-3 text-sm leading-relaxed text-white shadow-xs">
+                          <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const msgDecision = extractMessageDecision(msg);
+                  const msgSubtaskResults = extractMessageSubtaskResults(msg);
+
                   return (
-                    <div
-                      key={msg.id}
-                      className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-                    >
+                    <div key={msg.id} className="flex justify-start">
                       <div
-                        className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs ${
-                          isUser
-                            ? 'rounded-br-md bg-[#3A3E59] text-white'
-                            : 'rounded-bl-md border border-[#E9E6F4] bg-white text-[#2F3349]'
+                        className={`flex max-w-[88%] flex-col items-start gap-1.5 ${
+                          msgDecision ? 'w-full' : ''
                         }`}
                       >
-                        {!isUser && (
+                        {msgDecision && (
+                          <OrchestratorDecisionCard
+                            decision={msgDecision}
+                            subtaskResults={msgSubtaskResults}
+                            defaultExpanded={false}
+                          />
+                        )}
+                        <div className="max-w-full rounded-2xl rounded-bl-md border border-[#E9E6F4] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
                           <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
                             <span className="rounded-md bg-[#F3F1FC] px-2 py-0.5">
                               {msg.agent || 'specialist'}
@@ -950,36 +1126,48 @@ export default function ChatArena({
                               </span>
                             )}
                           </div>
-                        )}
-                        {isUser ? (
-                          <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-                        ) : (
                           <MarkdownMessage content={msg.content} />
-                        )}
+                        </div>
                       </div>
                     </div>
                   );
                 })}
 
-                {(streamingText || busy) && (
+                {(streamingText || streamingDecision || busy) && (
                   <div className="flex justify-start">
-                    <div className="max-w-[88%] rounded-2xl rounded-bl-md border border-[#DDD7F5] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
-                      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#5A5FA8]">
-                        <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
-                        <span>{streamingText ? 'Streaming response...' : 'Routing request...'}</span>
-                      </div>
-                      {streamingText ? (
-                        <MarkdownMessage content={streamingText} />
-                      ) : (
-                        <div className="whitespace-pre-wrap text-[#737794]">
-                          Analyzing intent and delegating...
-                        </div>
+                    <div className="flex w-full max-w-[88%] flex-col items-start gap-1.5">
+                      {streamingDecision && (
+                        <OrchestratorDecisionCard
+                          decision={streamingDecision}
+                          isStreaming
+                          defaultExpanded={false}
+                        />
                       )}
+                      <div className="max-w-full rounded-2xl rounded-bl-md border border-[#DDD7F5] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
+                        <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#5A5FA8]">
+                          <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
+                          <span>{streamingText ? 'Streaming response...' : 'Routing request...'}</span>
+                        </div>
+                        {streamingText ? (
+                          <MarkdownMessage content={streamingText} />
+                        ) : (
+                          <div className="whitespace-pre-wrap text-[#737794]">
+                            Analyzing intent and delegating...
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
 
-                {pendingApproval && (
+                {pendingApproval && (() => {
+                  const approvalSubtasks = Array.isArray(pendingApproval.subtasks)
+                    ? pendingApproval.subtasks.map(normalizeSubtask).filter(Boolean)
+                    : [];
+                  const hasApprovalMultiSubtasks = approvalSubtasks.length > 1;
+                  const approvalFallbackTier = pendingApproval.targetModel || 'premium';
+
+                  return (
                   <div className="rounded-2xl border border-[#F1CD86] bg-[#FFFBF2] p-5 shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-sm font-bold text-[#7A5415]">
@@ -987,18 +1175,77 @@ export default function ChatArena({
                         <span>Checkpoint Paused — Human Authorization Required</span>
                       </div>
                       <span className="rounded-full border border-[#F1CD86] bg-[#FFF3D6] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#8A5F16]">
-                        {pendingApproval.specialist || 'specialist'} ·{' '}
-                        {pendingApproval.targetModel || 'premium'}
+                        {formatSpecialistLabel(pendingApproval.specialist || 'specialist')} ·{' '}
+                        {approvalFallbackTier}
                       </span>
                     </div>
 
-                    {Array.isArray(pendingApproval.steps) && pendingApproval.steps.length > 0 && (
-                      <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-[#6B4E1C]">
-                        {pendingApproval.steps.map((step, idx) => (
-                          <li key={idx}>{step}</li>
-                        ))}
-                      </ol>
+                    {typeof pendingApproval.rationale === 'string' &&
+                      pendingApproval.rationale.trim() && (
+                        <div className="mt-3 rounded-xl border border-[#F1D59A] bg-[#FFF6E0]/80 px-3.5 py-2.5 text-xs text-[#6B4E1C]">
+                          <div className="mb-0.5 text-[10px] font-bold tracking-wider text-[#9A6B19] uppercase">
+                            Why this route
+                          </div>
+                          <p className="leading-relaxed">{pendingApproval.rationale.trim()}</p>
+                        </div>
+                      )}
+
+                    {hasApprovalMultiSubtasks && (
+                      <div className="mt-3">
+                        <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-[#9A6B19] uppercase">
+                          <Layers className="h-3.5 w-3.5 text-[#D98A1B]" />
+                          <span>Subtask Breakdown ({approvalSubtasks.length} subtasks)</span>
+                        </div>
+                        <ol className="space-y-1.5">
+                          {approvalSubtasks.map((subtask, idx) => {
+                            const effectiveTier = resolveSubtaskEffectiveTier(
+                              subtask,
+                              false,
+                              approvalFallbackTier
+                            );
+                            return (
+                              <li
+                                key={idx}
+                                className="flex items-start justify-between gap-2.5 rounded-xl border border-[#F1D59A] bg-white/80 px-3 py-2 text-xs text-[#5E4417]"
+                              >
+                                <div className="flex min-w-0 items-start gap-2">
+                                  <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#FFF0CC] font-mono text-[10px] font-bold text-[#8A5F16]">
+                                    {idx + 1}
+                                  </span>
+                                  <span className="min-w-0 leading-relaxed">{subtask.task}</span>
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                                  <span className="rounded-md border border-[#DFDAEE] bg-[#F8F7FC] px-1.5 py-0.5 text-[10px] font-semibold text-[#4C479E]">
+                                    {formatSpecialistLabel(
+                                      subtask.specialist || pendingApproval.specialist
+                                    )}
+                                  </span>
+                                  <span
+                                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      effectiveTier === 'premium'
+                                        ? 'border-[#D5CCF2] bg-[#F1ECFE] text-[#4C479E]'
+                                        : 'border-[#C7E6DC] bg-[#EEF7F4] text-[#286B5B]'
+                                    }`}
+                                  >
+                                    {effectiveTier === 'premium' ? 'Premium' : 'Free'}
+                                  </span>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
                     )}
+
+                    {!hasApprovalMultiSubtasks &&
+                      Array.isArray(pendingApproval.steps) &&
+                      pendingApproval.steps.length > 0 && (
+                        <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-[#6B4E1C]">
+                          {pendingApproval.steps.map((step, idx) => (
+                            <li key={idx}>{step}</li>
+                          ))}
+                        </ol>
+                      )}
 
                     {approvalQuotaBlocked && (
                       <div
@@ -1064,7 +1311,8 @@ export default function ChatArena({
                       </button>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </>
             )}
 
