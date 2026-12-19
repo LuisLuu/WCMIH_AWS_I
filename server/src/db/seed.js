@@ -30,23 +30,19 @@ async function seedDatabase() {
     }
     console.log('✅ Seeded dummy users');
 
-    // 2. Seed Daily Token Quotas theo từng model cho ngày hôm nay
-    const quotasData = [
-      { user_id: '11111111-1111-1111-1111-111111111111', model_name: 'gemini-2.5-pro', tokens: 42500 },
-      { user_id: '11111111-1111-1111-1111-111111111111', model_name: 'claude-3-7-sonnet', tokens: 18200 },
-      { user_id: '22222222-2222-2222-2222-222222222222', model_name: 'gemini-2.5-flash', tokens: 46500 }
-    ];
-
-    for (const q of quotasData) {
-      await client.query(
-        `INSERT INTO user_daily_token_usage (user_id, model_name, usage_date, total_tokens_used)
-         VALUES ($1, $2, CURRENT_DATE, $3)
-         ON CONFLICT (user_id, model_name, usage_date)
-         DO UPDATE SET total_tokens_used = EXCLUDED.total_tokens_used`,
-        [q.user_id, q.model_name, q.tokens]
-      );
-    }
-    console.log('✅ Seeded daily token usage quotas');
+    // 2. WCM-69: Do not seed fake daily usage rows so the 50.0K daily usage bar reflects real usage only.
+    // Clean up any legacy dummy rows from prior seed runs without touching real usage.
+    await client.query(
+      `DELETE FROM user_daily_token_usage
+       WHERE (user_id = '11111111-1111-1111-1111-111111111111' AND model_name IN ('gemini-2.5-pro', 'claude-3-7-sonnet'))
+          OR (user_id = '22222222-2222-2222-2222-222222222222' AND model_name = 'gemini-2.5-flash')`
+    );
+    await client.query(
+      `DELETE FROM telemetry_logs
+       WHERE (user_id = '11111111-1111-1111-1111-111111111111' AND model_name IN ('gemini-2.5-pro', 'claude-3-7-sonnet'))
+          OR (user_id = '22222222-2222-2222-2222-222222222222' AND model_name = 'gemini-2.5-flash')`
+    );
+    console.log('✅ Cleaned legacy fake daily usage rows (real usage preserved)');
 
     // 3. Seed Sample Session & Pending Action để UI team test Approval Card
     const sessionId = '33333333-3333-3333-3333-333333333333';

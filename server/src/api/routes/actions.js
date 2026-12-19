@@ -2,8 +2,18 @@
 import { Command } from "@langchain/langgraph";
 import { pool } from "../../config/db.js";
 import { getGraph } from "../../agents/graphRuntime.js";
+import {
+  normalizeModelTier,
+  resolveProviderModelName
+} from "../../config/models.js";
+import {
+  reconcileQuota,
+  releaseQuota,
+  reserveQuota
+} from "../../services/quotaGuard.js";
+import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
 
-const router = express.Router();
+const DEFAULT_PREMIUM_ESTIMATED_TOKENS = 500;
 
 const validDecisions = new Set([
   "APPROVE",
@@ -11,7 +21,12 @@ const validDecisions = new Set([
   "REJECT"
 ]);
 
-router.post("/:actionId/decide", async (req, res) => {
+export function createActionsRouter({
+  getGraph: resolveGraph = getGraph
+} = {}) {
+  const router = express.Router();
+
+  router.post("/:actionId/decide", async (req, res) => {
   const { actionId } = req.params;
   const { decision } = req.body ?? {};
   const userId = req.user?.sub;
@@ -38,13 +53,17 @@ router.post("/:actionId/decide", async (req, res) => {
   }
 
   let client;
+  let reservedQuotaTokens = 0;
+  let reservedQuotaModel = null;
+  let quotaSettled = false;
 
   try {
     client = await pool.connect();
     await client.query("BEGIN");
 
     const { rows } = await client.query(
-      `SELECT pa.id, pa.session_id, pa.status, pa.expires_at
+      `SELECT pa.id, pa.session_id, pa.status, pa.expires_at,
+              pa.action_payload, pa.estimated_tokens
        FROM pending_actions pa
        JOIN sessions s ON s.id = pa.session_id
        WHERE pa.id = $1
@@ -77,7 +96,7 @@ router.post("/:actionId/decide", async (req, res) => {
       });
     }
 
-    const graph = await getGraph();
+    const graph = await resolveGraph();
 
     const config = {
       configurable: {
@@ -100,11 +119,74 @@ router.post("/:actionId/decide", async (req, res) => {
       });
     }
 
-    const result = await graph.invoke(
-      new Command({
-        resume: { decision }
-      }),
-      config
+    // WCM-69: Tier-aware quota gating on approval execution.
+    // REJECT runs no LLM; DOWNGRADE routes to free tier (exempt);
+    // APPROVE enforces the daily token cap on premium / monitored execution.
+    if (decision !== "REJECT") {
+      const effectiveTier =
+        decision === "DOWNGRADE"
+          ? "free"
+          : normalizeModelTier(
+              snapshot.values?.targetModel ??
+                action.action_payload?.targetModel ??
+                "premium"
+            );
+      const quotaProvider =
+        process.env.MOCK_AGENTS === "true" && effectiveTier === "premium"
+          ? "mock"
+          : "gemini";
+      const quotaModelName =
+        quotaProvider === "mock"
+          ? "mock-model"
+          : resolveProviderModelName(quotaProvider, effectiveTier);
+      const estimatedTokens =
+        Number.isSafeInteger(action.estimated_tokens) && action.estimated_tokens > 0
+          ? action.estimated_tokens
+          : DEFAULT_PREMIUM_ESTIMATED_TOKENS;
+
+      const reservation = await reserveQuota({
+        userId,
+        provider: quotaProvider,
+        modelName: quotaModelName,
+        tier: effectiveTier,
+        estimatedTokens
+      });
+
+      if (!reservation.allowed) {
+        await client.query("ROLLBACK");
+        const status =
+          reservation.reason === "DAILY_QUOTA_EXCEEDED" ? 429 : 403;
+        return res.status(status).json({
+          error: reservation.reason,
+          message:
+            reservation.reason === "DAILY_QUOTA_EXCEEDED"
+              ? "Daily token quota exceeded for premium execution. Downgrade to the free tier or wait for the daily UTC reset."
+              : "Requested model is not permitted under the active quota policy.",
+          remainingTokens: reservation.remainingTokens ?? 0
+        });
+      }
+
+      reservedQuotaTokens = reservation.reservedTokens || 0;
+      reservedQuotaModel = quotaModelName;
+    }
+
+    let actualTokensUsed = 0;
+    let sawUsageSpan = false;
+
+    const result = await withTraceSpanHandler(
+      (span) => {
+        if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
+          actualTokensUsed += span.totalTokens;
+          sawUsageSpan = true;
+        }
+      },
+      () =>
+        graph.invoke(
+          new Command({
+            resume: { decision }
+          }),
+          config
+        )
     );
 
     const expectedStatus =
@@ -154,6 +236,23 @@ router.post("/:actionId/decide", async (req, res) => {
 
     await client.query("COMMIT");
 
+    if (reservedQuotaTokens > 0 && reservedQuotaModel && !quotaSettled) {
+      quotaSettled = true;
+      if (sawUsageSpan) {
+        await reconcileQuota({
+          userId,
+          modelName: reservedQuotaModel,
+          reservedTokens: reservedQuotaTokens,
+          actualTokens: actualTokensUsed
+        }).catch((reconcileErr) =>
+          console.error(
+            "[WCM-69] Failed to reconcile approval quota:",
+            reconcileErr.message
+          )
+        );
+      }
+    }
+
     return res.json({
       status: result.status,
       threadId: String(action.session_id),
@@ -167,6 +266,20 @@ router.post("/:actionId/decide", async (req, res) => {
       await client.query("ROLLBACK").catch(() => {});
     }
 
+    if (reservedQuotaTokens > 0 && reservedQuotaModel && !quotaSettled) {
+      quotaSettled = true;
+      await releaseQuota({
+        userId,
+        modelName: reservedQuotaModel,
+        tokens: reservedQuotaTokens
+      }).catch((releaseErr) =>
+        console.error(
+          "[WCM-69] Failed to release approval quota after error:",
+          releaseErr.message
+        )
+      );
+    }
+
     console.error("Approval workflow failed:", error);
 
     return res.status(500).json({
@@ -177,4 +290,7 @@ router.post("/:actionId/decide", async (req, res) => {
   }
 });
 
-export default router;
+  return router;
+}
+
+export default createActionsRouter();
