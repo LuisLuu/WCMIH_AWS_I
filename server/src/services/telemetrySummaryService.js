@@ -1,4 +1,5 @@
 ﻿import { buildProvidersTelemetry } from "./providerLimitsService.js";
+import { resolveUsageTier } from "../config/models.js";
 
 /**
  * WCM-56: Live telemetry summary.
@@ -8,7 +9,8 @@
 
 function computeAvg(sum, count) {
   if (!Number.isFinite(count) || count <= 0) return null;
-  return Math.round(sum / count);
+  const avg = sum / count;
+  return Number.isFinite(avg) ? Math.round(avg) : null;
 }
 
 function computeTokensPerSec(completionTokens, genMs) {
@@ -147,6 +149,52 @@ export async function getTelemetrySummary(userId, db) {
     0
   );
 
+  // WCM-81: Additive per-model and Free-vs-Premium tier governance breakdown
+  const byModel = enrichedModels
+    .map((m) => ({
+      modelName: m.modelName,
+      provider: m.provider,
+      tier: resolveUsageTier({ modelName: m.modelName }) || "free",
+      requests: m.requestsToday,
+      tokensToday: m.totalTokens,
+      avgLatencyMs: m.avgLatencyMs,
+    }))
+    .sort((a, b) => {
+      if (b.tokensToday !== a.tokensToday) return b.tokensToday - a.tokensToday;
+      if (b.requests !== a.requests) return b.requests - a.requests;
+      const providerCmp = String(a.provider || "").localeCompare(String(b.provider || ""));
+      if (providerCmp !== 0) return providerCmp;
+      return String(a.modelName || "").localeCompare(String(b.modelName || ""));
+    });
+
+  let freeTokens = 0;
+  let premiumTokens = 0;
+  let freeRequests = 0;
+  let premiumRequests = 0;
+
+  for (const row of byModel) {
+    if (row.tier === "premium") {
+      premiumTokens += row.tokensToday;
+      premiumRequests += row.requests;
+    } else {
+      freeTokens += row.tokensToday;
+      freeRequests += row.requests;
+    }
+  }
+
+  const tierTotalTokens = freeTokens + premiumTokens;
+  const tierSplit = {
+    freeTokens,
+    premiumTokens,
+    totalTokens: tierTotalTokens,
+    freeRequests,
+    premiumRequests,
+    freeSharePercent:
+      tierTotalTokens > 0
+        ? Math.round((freeTokens / tierTotalTokens) * 1000) / 10
+        : 0,
+  };
+
   // Roll up weighted timing stats per provider
   const timingByProvider = new Map();
   for (const m of enrichedModels) {
@@ -206,6 +254,8 @@ export async function getTelemetrySummary(userId, db) {
         : null,
     totalTokens,
     models,
+    byModel,
+    tierSplit,
     providers,
     alertProvider,
     failoverCount: null,

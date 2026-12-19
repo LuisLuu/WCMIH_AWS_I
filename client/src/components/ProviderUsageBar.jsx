@@ -154,6 +154,25 @@ export default function ProviderUsageBar({
   const alertProvider = summary?.alertProvider || null;
   const degradedMessage = summaryError || keysError;
 
+  const tierSplit =
+    summary?.tierSplit && typeof summary.tierSplit === 'object'
+      ? summary.tierSplit
+      : null;
+  const tierFreeTokens = Number(tierSplit?.freeTokens || 0);
+  const tierPremiumTokens = Number(tierSplit?.premiumTokens || 0);
+  const tierTotalTokens = Number(tierSplit?.totalTokens || 0);
+  const tierFreeRequests = Number(tierSplit?.freeRequests || 0);
+  const tierPremiumRequests = Number(tierSplit?.premiumRequests || 0);
+  const rawTierFreeShare = Number(tierSplit?.freeSharePercent);
+  const tierFreeSharePercent =
+    tierTotalTokens > 0 && Number.isFinite(rawTierFreeShare)
+      ? Math.max(0, Math.min(100, rawTierFreeShare))
+      : 0;
+  const tierPremiumSharePercent =
+    tierTotalTokens > 0
+      ? Math.max(0, Math.min(100, Math.round((100 - tierFreeSharePercent) * 10) / 10))
+      : 0;
+
   return (
     <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
       {/* Left: API Health Badge */}
@@ -261,6 +280,18 @@ export default function ProviderUsageBar({
                     : `${formatCompact(effectiveUsed)} tok`}
               </span>
             </button>
+
+            {tierTotalTokens > 0 && budgetLevel === 'normal' && (
+              <button
+                type="button"
+                onClick={onOpenMonitoring}
+                title={`Free vs. Premium routing: ${tierFreeSharePercent}% Free (${formatCompact(tierFreeTokens)} tok) · ${tierPremiumSharePercent}% Premium (${formatCompact(tierPremiumTokens)} tok)`}
+                className="hidden shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#CFECE2] bg-[#EFFAF6] px-2.5 py-1 text-[11px] font-semibold text-[#2A6F5B] transition-colors hover:border-[#A8DFCC] xl:inline-flex"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#36A281]" />
+                <span>Free {Math.round(tierFreeSharePercent)}%</span>
+              </button>
+            )}
 
             {budgetLevel !== 'normal' && (
               <button
@@ -397,6 +428,48 @@ export default function ProviderUsageBar({
               <span>Free</span>
               <span className="font-mono">{formatCompact(remaining)}</span>
             </span>
+          </div>
+
+          {/* Section 1.5: Free vs. Premium Tier Split (WCM-81) */}
+          <div className="mt-3.5 border-t border-[#EFEBF7] pt-3">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="font-bold text-[#2B2E45]">Tier Split (Free vs. Premium)</span>
+              <span className="font-mono text-[10px] font-semibold text-[#2A6F5B]">
+                {tierTotalTokens > 0 ? `${tierFreeSharePercent}% Free` : 'No usage yet'}
+              </span>
+            </div>
+
+            <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#EFEBF7]">
+              {tierFreeTokens > 0 && (
+                <div
+                  style={{ width: `${tierFreeSharePercent}%` }}
+                  className="h-full bg-[#36A281] transition-all duration-300"
+                />
+              )}
+              {tierPremiumTokens > 0 && (
+                <div
+                  style={{ width: `${tierPremiumSharePercent}%` }}
+                  className={`h-full bg-[#7770D6] transition-all duration-300 ${
+                    tierFreeTokens > 0 ? 'border-l border-white/80' : ''
+                  }`}
+                />
+              )}
+            </div>
+
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-[#555975]">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#36A281]" />
+                <span>Free</span>
+                <span className="font-mono text-[#2B2E45]">{formatCompact(tierFreeTokens)}</span>
+                <span className="text-[#8A8EA8]">({tierFreeRequests} req)</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#7770D6]" />
+                <span>Premium</span>
+                <span className="font-mono text-[#2B2E45]">{formatCompact(tierPremiumTokens)}</span>
+                <span className="text-[#8A8EA8]">({tierPremiumRequests} req)</span>
+              </span>
+            </div>
           </div>
 
           {/* Section 2: Per-Provider Free-Tier Bottleneck Pressure */}
