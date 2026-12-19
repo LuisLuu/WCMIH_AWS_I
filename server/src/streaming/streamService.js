@@ -9,6 +9,44 @@ const specialistByNode = {
   architect_specialist_node: "architect"
 };
 
+export function normalizeOrchestratorDecision(source) {
+  if (!source || typeof source !== "object") {
+    return null;
+  }
+
+  const mode =
+    typeof source.mode === "string" && source.mode.trim()
+      ? source.mode.trim()
+      : null;
+  const specialist =
+    typeof source.specialist === "string" && source.specialist.trim()
+      ? source.specialist.trim()
+      : "general";
+  const targetModel =
+    typeof source.targetModel === "string" && source.targetModel.trim()
+      ? source.targetModel.trim()
+      : null;
+  const rationale =
+    typeof source.rationale === "string" && source.rationale.trim()
+      ? source.rationale.trim()
+      : null;
+  const steps = Array.isArray(source.steps) ? source.steps : [];
+  const subtasks = Array.isArray(source.subtasks) ? source.subtasks : [];
+
+  if (!mode && !rationale && steps.length === 0 && subtasks.length === 0) {
+    return null;
+  }
+
+  return {
+    mode: mode || "DIRECT",
+    specialist,
+    targetModel,
+    rationale,
+    steps,
+    subtasks
+  };
+}
+
 export function formatSSE(event, data) {
   if (
     typeof event !== "string" ||
@@ -153,6 +191,8 @@ export async function runGraphStream({
 
       let emittedToken = false;
       let activeGraphNode = null;
+      let orchestratorDecision = null;
+      let emittedOrchestratorDecision = false;
 
       const iterator = events[Symbol.asyncIterator]();
       const closeIterator = () => {
@@ -243,6 +283,15 @@ export async function runGraphStream({
           }
 
           if (event.event === "on_chain_end" && event.name) {
+            if (event.name === "supervisor_node") {
+              const decision = normalizeOrchestratorDecision(event.data?.output);
+              if (decision) {
+                orchestratorDecision = decision;
+                emittedOrchestratorDecision = true;
+                await send("orchestrator_decision", decision);
+                signal?.throwIfAborted();
+              }
+            }
             await send("agent_end", {
               agent: event.name
             });
@@ -266,6 +315,16 @@ export async function runGraphStream({
       });
 
       signal?.throwIfAborted();
+
+      if (!emittedOrchestratorDecision) {
+        const fallbackDecision = normalizeOrchestratorDecision(state?.values);
+        if (fallbackDecision) {
+          orchestratorDecision = fallbackDecision;
+          emittedOrchestratorDecision = true;
+          await send("orchestrator_decision", fallbackDecision);
+          signal?.throwIfAborted();
+        }
+      }
 
       const awaitingApproval = Boolean(state?.next?.length);
 
@@ -295,9 +354,21 @@ export async function runGraphStream({
             threadId
           })
         );
+        const rationale =
+          typeof state?.values?.rationale === "string"
+            ? state.values.rationale
+            : (orchestratorDecision?.rationale ?? null);
+        const subtasks = Array.isArray(state?.values?.subtasks)
+          ? state.values.subtasks
+          : (Array.isArray(orchestratorDecision?.subtasks)
+              ? orchestratorDecision.subtasks
+              : []);
+
         let approvalPayload = {
           threadId,
-          status
+          status,
+          rationale,
+          subtasks
         };
 
         if (typeof onApprovalRequired === "function") {
@@ -309,13 +380,22 @@ export async function runGraphStream({
             steps: Array.isArray(state?.values?.steps)
               ? state.values.steps
               : [],
+            rationale,
+            subtasks,
             stateValues: state?.values || {}
           });
 
           if (extra && typeof extra === "object") {
             approvalPayload = {
               ...approvalPayload,
-              ...extra
+              ...extra,
+              rationale:
+                typeof extra.rationale === "string"
+                  ? extra.rationale
+                  : rationale,
+              subtasks: Array.isArray(extra.subtasks)
+                ? extra.subtasks
+                : subtasks
             };
           }
         }
@@ -340,7 +420,15 @@ export async function runGraphStream({
         status
       });
 
-      return { status };
+      const subtaskResults = Array.isArray(state?.values?.subtaskResults)
+        ? state.values.subtaskResults
+        : [];
+
+      return {
+        status,
+        orchestratorDecision,
+        subtaskResults
+      };
     } catch (error) {
       if (isAbortError(error, signal)) {
         return { status: "cancelled" };

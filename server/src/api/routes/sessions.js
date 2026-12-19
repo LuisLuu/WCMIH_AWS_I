@@ -52,20 +52,75 @@ function getMessages(values) {
   return [];
 }
 
-function formatPendingApproval(rawPending, fallbackSessionId) {
+function normalizeSessionMessageRow(row) {
+  let metadata = {};
+  if (typeof row?.metadata === "string") {
+    try {
+      const parsed = JSON.parse(row.metadata);
+      if (parsed && typeof parsed === "object") {
+        metadata = parsed;
+      }
+    } catch {
+      metadata = {};
+    }
+  } else if (row?.metadata && typeof row.metadata === "object") {
+    metadata = row.metadata;
+  }
+
+  const createdAt = row?.createdAt ?? row?.created_at ?? null;
+  return {
+    ...row,
+    role: row.role,
+    content: row.content,
+    ...(createdAt !== null ? { createdAt } : {}),
+    metadata
+  };
+}
+
+function formatPendingApproval(rawPending, fallbackSessionId, snapshotValues = null) {
   if (!rawPending) return null;
   const sid = rawPending.session_id || fallbackSessionId;
+  const payload =
+    rawPending.action_payload && typeof rawPending.action_payload === "object"
+      ? rawPending.action_payload
+      : {};
+  const supervisorState =
+    rawPending.supervisor_state && typeof rawPending.supervisor_state === "object"
+      ? rawPending.supervisor_state
+      : {};
+  const snap =
+    snapshotValues && typeof snapshotValues === "object"
+      ? snapshotValues
+      : {};
+
+  const rationale =
+    typeof payload.rationale === "string"
+      ? payload.rationale
+      : typeof supervisorState.rationale === "string"
+        ? supervisorState.rationale
+        : typeof snap.rationale === "string"
+          ? snap.rationale
+          : null;
+
+  const subtasks = Array.isArray(payload.subtasks)
+    ? payload.subtasks
+    : Array.isArray(supervisorState.subtasks)
+      ? supervisorState.subtasks
+      : Array.isArray(snap.subtasks)
+        ? snap.subtasks
+        : [];
+
   return {
     actionId: rawPending.id,
     sessionId: sid,
     threadId: sid,
     actionType: rawPending.action_type,
     specialist: rawPending.target_agent,
-    targetModel: rawPending.action_payload?.targetModel || "premium",
-    steps: Array.isArray(rawPending.action_payload?.steps)
-      ? rawPending.action_payload.steps
-      : [],
-    prompt: rawPending.action_payload?.prompt || "",
+    targetModel: payload.targetModel || "premium",
+    steps: Array.isArray(payload.steps) ? payload.steps : [],
+    rationale,
+    subtasks,
+    prompt: payload.prompt || "",
     expiresAt: rawPending.expires_at,
     status: "awaiting_approval",
   };
@@ -191,17 +246,19 @@ export function createSessionsRouter({
       );
 
       let messages = [];
-      if (db === pool) {
-        try {
-          const msgRes = await db.query(
-            `SELECT id, role, content, agent, metadata, created_at
-             FROM session_messages
-             WHERE session_id = $1
-             ORDER BY created_at ASC, id ASC`,
-            [sessionId]
-          );
-          messages = msgRes.rows;
-        } catch (err) {
+      try {
+        const msgRes = await db.query(
+          `SELECT id, role, content, agent, metadata, created_at
+           FROM session_messages
+           WHERE session_id = $1
+           ORDER BY created_at ASC, id ASC`,
+          [sessionId]
+        );
+        messages = Array.isArray(msgRes?.rows)
+          ? msgRes.rows.map(normalizeSessionMessageRow)
+          : [];
+      } catch (err) {
+        if (db === pool) {
           console.warn(
             "[sessions] Falling back to graph snapshot messages:",
             err.message
@@ -222,7 +279,11 @@ export function createSessionsRouter({
         session: rows[0],
         messages,
         pendingActions: pendingActions.rows,
-        pendingApproval: formatPendingApproval(latestPending, sessionId),
+        pendingApproval: formatPendingApproval(
+          latestPending,
+          sessionId,
+          snapshot?.values
+        ),
       });
     } catch (error) {
       return next(error);
