@@ -111,6 +111,18 @@ export default function ProviderUsageBar({
   const remaining = Math.max(0, dailyLimit - effectiveUsed);
   const usedPercent =
     dailyLimit > 0 ? Math.min(100, Math.round((effectiveUsed / dailyLimit) * 1000) / 10) : 0;
+  const premiumQuotaPercent =
+    dailyLimit > 0 ? Math.min(100, Math.round((quotaUsed / dailyLimit) * 1000) / 10) : 0;
+  const premiumExhausted = dailyLimit > 0 && quotaUsed >= dailyLimit;
+  const peakBudgetPercent = Math.max(usedPercent, premiumQuotaPercent);
+  const budgetLevel =
+    dailyLimit <= 0
+      ? 'normal'
+      : peakBudgetPercent >= 100 || premiumExhausted
+        ? 'exhausted'
+        : peakBudgetPercent >= 80
+          ? 'warning'
+          : 'normal';
 
   const providerRows = DISPLAY_ORDER.map((provider) => {
     const data = providersByKey[provider] || {
@@ -194,7 +206,13 @@ export default function ProviderUsageBar({
             <button
               type="button"
               onClick={onOpenMonitoring}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full border border-[#E5E1F3] bg-[#FAF9FD] px-3 py-1.5 transition-colors hover:border-[#C7BFEA]"
+              className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full border px-3 py-1.5 transition-colors ${
+                budgetLevel === 'exhausted'
+                  ? 'border-[#F3B9C0] bg-[#FFF5F5] hover:border-[#E597A1]'
+                  : budgetLevel === 'warning'
+                    ? 'border-[#F1CD86] bg-[#FFF8E6] hover:border-[#E5B85C]'
+                    : 'border-[#E5E1F3] bg-[#FAF9FD] hover:border-[#C7BFEA]'
+              }`}
             >
               <div className="flex h-2.5 flex-1 overflow-hidden rounded-full bg-[#EAE7F5]">
                 {providerRows.map((row) =>
@@ -216,12 +234,26 @@ export default function ProviderUsageBar({
                       width: `${reservedWidthPct}%`,
                       minWidth: '4px',
                     }}
-                    className="h-full border-r border-white/80 bg-[#C7CDDE] transition-all duration-300"
+                    className={`h-full border-r border-white/80 transition-all duration-300 ${
+                      budgetLevel === 'exhausted'
+                        ? 'bg-[#D95360]'
+                        : budgetLevel === 'warning'
+                          ? 'bg-[#E69F24]'
+                          : 'bg-[#C7CDDE]'
+                    }`}
                   />
                 )}
               </div>
 
-              <span className="shrink-0 font-mono text-[11px] font-semibold text-[#4B4F6B]">
+              <span
+                className={`shrink-0 font-mono text-[11px] font-semibold ${
+                  budgetLevel === 'exhausted'
+                    ? 'text-[#B84752]'
+                    : budgetLevel === 'warning'
+                      ? 'text-[#8A5F16]'
+                      : 'text-[#4B4F6B]'
+                }`}
+              >
                 {!summary
                   ? 'Loading usage…'
                   : dailyLimit > 0
@@ -229,6 +261,34 @@ export default function ProviderUsageBar({
                     : `${formatCompact(effectiveUsed)} tok`}
               </span>
             </button>
+
+            {budgetLevel !== 'normal' && (
+              <button
+                type="button"
+                onClick={onOpenMonitoring}
+                title={
+                  budgetLevel === 'exhausted'
+                    ? premiumExhausted
+                      ? 'Daily premium quota exhausted (100%). Free-tier routing and Downgrade remain available; resets at 00:00 UTC.'
+                      : 'Daily token budget reached (100%). Free-tier routing remains exempt from hard spend blocks.'
+                    : `Daily token quota utilization is at ${peakBudgetPercent}%. Free-tier routing remains exempt.`
+                }
+                className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                  budgetLevel === 'exhausted'
+                    ? 'border-[#F3B9C0] bg-[#FFF0F1] text-[#B84752]'
+                    : 'border-[#F1CD86] bg-[#FFF8E6] text-[#8A5F16]'
+                }`}
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <span>
+                  {budgetLevel === 'exhausted'
+                    ? premiumExhausted
+                      ? 'Quota 100%'
+                      : 'Budget 100%'
+                    : `Budget ${Math.round(peakBudgetPercent)}%`}
+                </span>
+              </button>
+            )}
 
             {alertProvider && (
               <button
@@ -277,11 +337,43 @@ export default function ProviderUsageBar({
               <div className="text-[10px] text-[#8A8EA8]">
                 {effectiveUsed.toLocaleString()} of {dailyLimit.toLocaleString()} tokens used
               </div>
+              {dailyLimit > 0 && quotaUsed !== effectiveUsed && (
+                <div className="text-[10px] text-[#666A86]">
+                  Premium cap: {quotaUsed.toLocaleString()} / {dailyLimit.toLocaleString()} ({premiumQuotaPercent}%)
+                </div>
+              )}
             </div>
-            <span className="rounded-full bg-[#F3F1FC] px-2 py-0.5 font-mono text-[11px] font-bold text-[#5A5FA8]">
+            <span
+              className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-bold ${
+                budgetLevel === 'exhausted'
+                  ? 'bg-[#FFF0F1] text-[#B84752]'
+                  : budgetLevel === 'warning'
+                    ? 'bg-[#FFF4D8] text-[#8A5F16]'
+                    : 'bg-[#F3F1FC] text-[#5A5FA8]'
+              }`}
+            >
               {usedPercent}%
             </span>
           </div>
+
+          {budgetLevel !== 'normal' && (
+            <div
+              className={`mt-2.5 flex items-start gap-2 rounded-xl border px-2.5 py-2 text-[11px] leading-snug ${
+                budgetLevel === 'exhausted'
+                  ? 'border-[#F3B9C0] bg-[#FFF5F5] text-[#A53F49]'
+                  : 'border-[#F1CD86] bg-[#FFF8E6] text-[#805B16]'
+              }`}
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                {budgetLevel === 'exhausted'
+                  ? premiumExhausted
+                    ? 'Premium daily quota exhausted (100%). Approvals return HTTP 429 until 00:00 UTC; free-tier chat and Downgrade remain available.'
+                    : `Daily token budget reached (100%). Premium cap is at ${premiumQuotaPercent}%; free-tier routing remains exempt.`
+                  : `Daily quota utilization is high (${peakBudgetPercent}%). Free-tier routing remains exempt from hard spend blocks.`}
+              </span>
+            </div>
+          )}
 
           <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
             {providerRows.map((row) => (

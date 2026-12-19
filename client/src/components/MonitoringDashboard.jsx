@@ -59,12 +59,25 @@ export default function MonitoringDashboard({
     providers.map((provider) => [String(provider.provider).toLowerCase(), provider])
   );
   const dailyLimit = Number(summary?.dailyLimit || 0);
+  const rawQuotaUsed = Number(summary?.quotaUsed || 0);
   const quotaUsed = Math.max(
-    Number(summary?.quotaUsed || 0),
+    rawQuotaUsed,
     Number(summary?.totalTokens || 0)
   );
   const usagePercent =
     dailyLimit > 0 ? Math.min(100, (quotaUsed / dailyLimit) * 100) : 0;
+  const premiumQuotaPercent =
+    dailyLimit > 0 ? Math.min(100, (rawQuotaUsed / dailyLimit) * 100) : 0;
+  const premiumExhausted = dailyLimit > 0 && rawQuotaUsed >= dailyLimit;
+  const peakBudgetPercent = Math.max(usagePercent, premiumQuotaPercent);
+  const budgetLevel =
+    dailyLimit <= 0
+      ? 'normal'
+      : peakBudgetPercent >= 100 || premiumExhausted
+        ? 'exhausted'
+        : peakBudgetPercent >= 80
+          ? 'warning'
+          : 'normal';
 
   return (
     <div className="h-full overflow-y-auto p-6">
@@ -122,11 +135,51 @@ export default function MonitoringDashboard({
                   Showing the last successful snapshot.
                 </p>
               )}
+              {budgetLevel !== 'normal' && (
+                <div
+                  role="status"
+                  className={`mt-4 flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-xs font-medium ${
+                    budgetLevel === 'exhausted'
+                      ? 'border-[#F3B9C0] bg-[#FFF5F5] text-[#A53F49]'
+                      : 'border-[#F1CD86] bg-[#FFF8E6] text-[#805B16]'
+                  }`}
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {budgetLevel === 'exhausted'
+                      ? premiumExhausted
+                        ? 'Daily premium token quota is exhausted (100%). Premium approval requests will return HTTP 429 until 00:00 UTC — use Downgrade (Free Tier) or default free-tier chat.'
+                        : `Daily token budget reached (100%). Premium cap utilization is ${premiumQuotaPercent.toFixed(1)}%; free-tier routing remains exempt.`
+                      : `Daily quota utilization is high (${peakBudgetPercent.toFixed(1)}%). Consider using free-tier routing or Downgrade (Free Tier) to conserve premium quota.`}
+                  </span>
+                </div>
+              )}
               <div className="mt-5 grid gap-3 sm:grid-cols-3">
-                <div className="rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] p-4">
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-[#8589A2]">
-                    Daily UTC budget
-                  </p>
+                <div
+                  className={`rounded-2xl border p-4 ${
+                    budgetLevel === 'exhausted'
+                      ? 'border-[#F3B9C0] bg-[#FFF8F8]'
+                      : budgetLevel === 'warning'
+                        ? 'border-[#F1CD86] bg-[#FFFDF6]'
+                        : 'border-[#EFEBF7] bg-[#FCFBFE]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-[#8589A2]">
+                      Daily UTC budget
+                    </p>
+                    {budgetLevel !== 'normal' && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          budgetLevel === 'exhausted'
+                            ? 'bg-[#FFF0F1] text-[#B84752]'
+                            : 'bg-[#FFF4D8] text-[#8A5F16]'
+                        }`}
+                      >
+                        {budgetLevel === 'exhausted' ? 'Exhausted' : 'High'}
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-2 text-lg font-bold text-[#2B2E45]">
                     {dailyLimit > 0
                       ? `${formatTokens(quotaUsed)} / ${formatTokens(dailyLimit)}`
@@ -141,11 +194,25 @@ export default function MonitoringDashboard({
                     aria-valuenow={Math.round(usagePercent)}
                   >
                     <div
-                      className="h-full rounded-full bg-[#7770D6] transition-[width]"
+                      className={`h-full rounded-full transition-[width] ${
+                        budgetLevel === 'exhausted'
+                          ? 'bg-[#D65A63]'
+                          : budgetLevel === 'warning'
+                            ? 'bg-[#E3A43B]'
+                            : 'bg-[#7770D6]'
+                      }`}
                       style={{ width: `${usagePercent}%` }}
                     />
                   </div>
-                  <p className="mt-2 text-[11px] text-[#8589A2]">
+                  <p
+                    className={`mt-2 text-[11px] ${
+                      budgetLevel === 'exhausted'
+                        ? 'font-semibold text-[#B84752]'
+                        : budgetLevel === 'warning'
+                          ? 'font-semibold text-[#8A5F16]'
+                          : 'text-[#8589A2]'
+                    }`}
+                  >
                     {summary.date || 'Today'} UTC
                     {dailyLimit > 0 ? ` · ${usagePercent.toFixed(1)}% used` : ''}
                   </p>
