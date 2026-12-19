@@ -1,4 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { withAbortSignal } from "../config/models.js";
+import { isAbortError } from "./streamErrorFormatter.js";
 import { createWorkflowTrace } from "./workflowTrace.js";
 
 const specialistByNode = {
@@ -19,12 +21,16 @@ export function formatSSE(event, data) {
 }
 
 export function sendSSE(res, event, data) {
-  if (res.destroyed || res.writableEnded) {
+  if (res.destroyed || res.writableEnded || res.socket?.destroyed) {
     return false;
   }
 
-  res.write(formatSSE(event, data));
-  return true;
+  try {
+    res.write(formatSSE(event, data));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -82,7 +88,7 @@ export async function runMockStream({
 
     return { status: "completed" };
   } catch (error) {
-    if (signal?.aborted || error.name === "AbortError") {
+    if (isAbortError(error, signal)) {
       return { status: "cancelled" };
     }
 
@@ -115,172 +121,232 @@ export async function runGraphStream({
     throw new Error("INVALID_SEND_FUNCTION");
   }
 
-  try {
-    await send(
-  "workflow_trace",
-  createWorkflowTrace("routing", { threadId })
-);
-    const events = graph.streamEvents(
-      {
-        taskId: threadId,
-        userId,
-        prompt: prompt.trim(),
-        messages: [{
-          role: "user",
-          content: prompt.trim(),
-          createdAt: new Date().toISOString()
-        }]
-      },
-      {
-        version: "v2",
-        configurable: {
-          thread_id: threadId
-        },
-        signal
-      }
-    );
-
-    let emittedToken = false;
-    let activeGraphNode = null;
-
-    for await (const event of events) {
+  return withAbortSignal(signal, async () => {
+    try {
       signal?.throwIfAborted();
 
-      if (event.event === "on_chat_model_stream") {
-        const content = event.data?.chunk?.content;
-        const graphNode = event.metadata?.langgraph_node ??
-          activeGraphNode;
-
-        if (
-          graphNode !== "supervisor_node" &&
-          typeof content === "string" &&
-          content
-        ) {
-          emittedToken = true;
-          await send("token", {
-            content
-          });
-        }
-      }
-
-      if (event.event === "on_chain_start" && event.name) {
-        if (event.name === "supervisor_node" ||
-            Object.hasOwn(specialistByNode, event.name)) {
-          activeGraphNode = event.name;
-        }
-
-        await send("agent_start", {
-          agent: event.name
-        });
-
-        if (Object.hasOwn(specialistByNode, event.name)) {
-          await send(
-            "workflow_trace",
-            createWorkflowTrace("specialist_active", {
-              specialist: specialistByNode[event.name],
-              model: null,
-              threadId
-            })
-          );
-        }
-
-      }
-
-      if (event.event === "on_chain_end" && event.name) {
-        await send("agent_end", {
-          agent: event.name
-        });
-        if (event.name === activeGraphNode) {
-          activeGraphNode = null;
-        }
-      }
-    }
-
-    signal?.throwIfAborted();
-
-    const state = await graph.getState({
-      configurable: {
-        thread_id: threadId
-      }
-    });
-
-    const awaitingApproval = Boolean(state?.next?.length);
-
-    const status = awaitingApproval
-      ? "awaiting_approval"
-      : "completed";
-
-    const finalOutput = state?.values?.output;
-    if (
-      !awaitingApproval &&
-      !emittedToken &&
-      typeof finalOutput === "string" &&
-      finalOutput
-    ) {
-      await send("token", {
-        agent: state?.values?.specialist || "specialist",
-        content: finalOutput
-      });
-    }
-
-    if (awaitingApproval) {
       await send(
-  "workflow_trace",
-  createWorkflowTrace("awaiting_approval", {
-    specialist: state?.values?.specialist ?? null,
-    model: state?.values?.targetModel ?? null,
-    threadId
-  })
-);
-      let approvalPayload = {
-        threadId,
-        status
+        "workflow_trace",
+        createWorkflowTrace("routing", { threadId })
+      );
+      signal?.throwIfAborted();
+
+      const events = graph.streamEvents(
+        {
+          taskId: threadId,
+          userId,
+          prompt: prompt.trim(),
+          messages: [{
+            role: "user",
+            content: prompt.trim(),
+            createdAt: new Date().toISOString()
+          }]
+        },
+        {
+          version: "v2",
+          configurable: {
+            thread_id: threadId
+          },
+          signal
+        }
+      );
+
+      let emittedToken = false;
+      let activeGraphNode = null;
+
+      const iterator = events[Symbol.asyncIterator]();
+      const closeIterator = () => {
+        try {
+          if (typeof events?.cancel === "function") {
+            Promise.resolve(events.cancel()).catch(() => {});
+          } else if (typeof iterator?.return === "function") {
+            Promise.resolve(iterator.return()).catch(() => {});
+          }
+        } catch {
+          // Ignore iterator cleanup errors during cancellation
+        }
       };
 
-      if (typeof onApprovalRequired === "function") {
-        const extra = await onApprovalRequired({
-          threadId,
-          prompt: prompt.trim(),
-          specialist: state?.values?.specialist || "general",
-          targetModel: state?.values?.targetModel || "premium",
-          steps: Array.isArray(state?.values?.steps)
-            ? state.values.steps
-            : [],
-          stateValues: state?.values || {}
-        });
-
-        if (extra && typeof extra === "object") {
-          approvalPayload = {
-            ...approvalPayload,
-            ...extra
+      let onAbort = null;
+      let abortPromise = null;
+      if (signal) {
+        abortPromise = new Promise((_, reject) => {
+          onAbort = () => {
+            closeIterator();
+            reject(
+              signal.reason instanceof Error
+                ? signal.reason
+                : Object.assign(new Error("STREAM_ABORTED"), { name: "AbortError" })
+            );
           };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        });
+        abortPromise.catch(() => {});
+      }
+
+      try {
+        while (true) {
+          signal?.throwIfAborted();
+          const nextPromise = iterator.next();
+          if (signal) {
+            nextPromise.catch(() => {});
+          }
+          const step = abortPromise
+            ? await Promise.race([nextPromise, abortPromise])
+            : await nextPromise;
+          if (step.done) break;
+
+          signal?.throwIfAborted();
+          const event = step.value;
+
+          if (event.event === "on_chat_model_stream") {
+            const content = event.data?.chunk?.content;
+            const graphNode = event.metadata?.langgraph_node ??
+              activeGraphNode;
+
+            if (
+              graphNode !== "supervisor_node" &&
+              typeof content === "string" &&
+              content
+            ) {
+              emittedToken = true;
+              await send("token", {
+                content
+              });
+            }
+          }
+
+          if (event.event === "on_chain_start" && event.name) {
+            if (event.name === "supervisor_node" ||
+                Object.hasOwn(specialistByNode, event.name)) {
+              activeGraphNode = event.name;
+            }
+
+            await send("agent_start", {
+              agent: event.name
+            });
+
+            if (Object.hasOwn(specialistByNode, event.name)) {
+              await send(
+                "workflow_trace",
+                createWorkflowTrace("specialist_active", {
+                  specialist: specialistByNode[event.name],
+                  model: null,
+                  threadId
+                })
+              );
+            }
+          }
+
+          if (event.event === "on_chain_end" && event.name) {
+            await send("agent_end", {
+              agent: event.name
+            });
+            if (event.name === activeGraphNode) {
+              activeGraphNode = null;
+            }
+          }
+        }
+      } finally {
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
         }
       }
 
-      await send("approval_required", approvalPayload);
+      signal?.throwIfAborted();
+
+      const state = await graph.getState({
+        configurable: {
+          thread_id: threadId
+        }
+      });
+
+      signal?.throwIfAborted();
+
+      const awaitingApproval = Boolean(state?.next?.length);
+
+      const status = awaitingApproval
+        ? "awaiting_approval"
+        : "completed";
+
+      const finalOutput = state?.values?.output;
+      if (
+        !awaitingApproval &&
+        !emittedToken &&
+        typeof finalOutput === "string" &&
+        finalOutput
+      ) {
+        await send("token", {
+          agent: state?.values?.specialist || "specialist",
+          content: finalOutput
+        });
+      }
+
+      if (awaitingApproval) {
+        await send(
+          "workflow_trace",
+          createWorkflowTrace("awaiting_approval", {
+            specialist: state?.values?.specialist ?? null,
+            model: state?.values?.targetModel ?? null,
+            threadId
+          })
+        );
+        let approvalPayload = {
+          threadId,
+          status
+        };
+
+        if (typeof onApprovalRequired === "function") {
+          const extra = await onApprovalRequired({
+            threadId,
+            prompt: prompt.trim(),
+            specialist: state?.values?.specialist || "general",
+            targetModel: state?.values?.targetModel || "premium",
+            steps: Array.isArray(state?.values?.steps)
+              ? state.values.steps
+              : [],
+            stateValues: state?.values || {}
+          });
+
+          if (extra && typeof extra === "object") {
+            approvalPayload = {
+              ...approvalPayload,
+              ...extra
+            };
+          }
+        }
+
+        signal?.throwIfAborted();
+        await send("approval_required", approvalPayload);
+      }
+
+      if (status === "completed") {
+        await send(
+          "workflow_trace",
+          createWorkflowTrace("completed", {
+            specialist: state?.values?.specialist ?? null,
+            model: state?.values?.targetModel ?? null,
+            threadId
+          })
+        );
+      }
+
+      signal?.throwIfAborted();
+      await send("done", {
+        status
+      });
+
+      return { status };
+    } catch (error) {
+      if (isAbortError(error, signal)) {
+        return { status: "cancelled" };
+      }
+
+      throw error;
     }
-
-    if (status === "completed") {
-  await send(
-    "workflow_trace",
-    createWorkflowTrace("completed", {
-      specialist: state?.values?.specialist ?? null,
-      model: state?.values?.targetModel ?? null,
-      threadId
-    })
-  );
-}
-
-await send("done", {
-  status
-});
-
-    return { status };
-  } catch (error) {
-    if (signal?.aborted || error.name === "AbortError") {
-      return { status: "cancelled" };
-    }
-
-    throw error;
-  }
+  });
 }

@@ -18,6 +18,7 @@ import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
   executeModelWithFailover,
+  getActiveAbortSignal,
   recordProviderUsage
 } from '../../config/models.js';
 import { embedQuery } from '../../config/embeddings.js';
@@ -125,14 +126,19 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     sourceType = null,
     userId = null,
     sessionId = null,
-    limit = MAX_RETRIEVAL_CHUNKS
+    limit = MAX_RETRIEVAL_CHUNKS,
+    signal = null
   } = options;
+  const effectiveSignal = signal ?? getActiveAbortSignal();
+  effectiveSignal?.throwIfAborted();
+
   const topK = Math.min(
     MAX_RETRIEVAL_CHUNKS,
     Math.max(1, Number.isSafeInteger(limit) ? limit : MAX_RETRIEVAL_CHUNKS)
   );
 
   const queryEmbedding = await embedQuery(userQuery, { userId });
+  effectiveSignal?.throwIfAborted();
 
   const fileName = extractFileNameReference(userQuery);
   let rawChunks = await searchKnowledgeVault(queryEmbedding, {
@@ -148,6 +154,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
       sourceType
     });
   }
+  effectiveSignal?.throwIfAborted();
 
   // ── Step 3: Build context string ──────────────────────────────────────────
   let contextString;
@@ -193,8 +200,11 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   } = await executeModelWithFailover({
     userId,
     tier: options.targetModel,
-    execute: async ({ model }) => collectModelStream(model, messages)
+    signal: effectiveSignal,
+    execute: async ({ model, signal: attemptSignal }) =>
+      collectModelStream(model, messages, { signal: attemptSignal })
   });
+  effectiveSignal?.throwIfAborted();
   if (userId && provider !== "mock") {
     await recordProviderUsage({
       response: usageResponse,

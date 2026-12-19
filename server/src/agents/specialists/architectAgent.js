@@ -4,6 +4,7 @@ import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
   executeModelWithFailover,
+  getActiveAbortSignal,
   recordProviderUsage
 } from '../../config/models.js';
 
@@ -55,6 +56,9 @@ const architectureAuditTool = tool(
  * @returns {Promise<{ answer: string, specialist: string, riskLevel: string, steps: string[] }>}
  */
 export async function invokeArchitectAgent(prompt, options = {}) {
+  const effectiveSignal = options.signal ?? getActiveAbortSignal();
+  effectiveSignal?.throwIfAborted();
+
   const messages = [
     new SystemMessage(SYSTEM_PROMPT),
     new HumanMessage(`Architecture Task Analysis:\n\n${prompt}`)
@@ -70,8 +74,11 @@ export async function invokeArchitectAgent(prompt, options = {}) {
   } = await executeModelWithFailover({
     userId: options.userId,
     tier: options.targetModel,
-    execute: async ({ model }) => collectModelStream(model, messages)
+    signal: effectiveSignal,
+    execute: async ({ model, signal: attemptSignal }) =>
+      collectModelStream(model, messages, { signal: attemptSignal })
   });
+  effectiveSignal?.throwIfAborted();
   if (options.userId && provider !== "mock") {
     await recordProviderUsage({
       response: usageResponse,

@@ -12,14 +12,40 @@ const { pool } = await import("./src/config/db.js");
 const userId = "11111111-1111-4111-8111-111111111111";
 let createdSession;
 let titledSession;
+const savedMessages = [];
 
 pool.query = async (sql, params) => {
   if (sql.includes("INSERT INTO sessions")) {
     createdSession = { id: params[0], title: params[2] };
     return { rows: [createdSession] };
   }
+  if (sql.includes("SELECT id, title FROM sessions")) {
+    if (createdSession && createdSession.id === params[0] && params[1] === userId) {
+      return { rows: [{ id: createdSession.id, title: createdSession.title }] };
+    }
+    return { rows: [] };
+  }
+  if (sql.includes("SELECT id FROM pending_actions")) {
+    return { rows: [] };
+  }
+  if (sql.includes("INSERT INTO session_messages")) {
+    savedMessages.push({
+      sessionId: params[0],
+      role: params[1],
+      content: params[2],
+      agent: params[3],
+      metadata: params[4]
+    });
+    return { rows: [] };
+  }
+  if (sql.includes("UPDATE sessions") && sql.includes("SET title = $1")) {
+    titledSession = { id: params[1], title: params[0] };
+    if (createdSession && createdSession.id === params[1]) {
+      createdSession.title = params[0];
+    }
+    return { rows: [{ id: params[1] }] };
+  }
   if (sql.includes("UPDATE sessions")) {
-    titledSession = { id: params[0], title: params[2] };
     return { rows: [{ id: params[0] }] };
   }
   throw new Error(`Unexpected SQL query: ${sql}`);
