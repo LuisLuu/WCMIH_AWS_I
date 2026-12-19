@@ -1,7 +1,14 @@
 ﻿import {
   ALLOWED_PREFERRED_PROVIDERS,
+  normalizeModelTier,
+  resolveProviderModelName,
   withPreferredProvider
 } from "../../config/models.js";
+import {
+  reconcileQuota,
+  releaseQuota,
+  reserveQuota
+} from "../../services/quotaGuard.js";
 import { recordProviderThrottle } from "../../services/providerLimitsService.js";
 import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
 import {
@@ -20,7 +27,6 @@ import { pool } from "../../config/db.js";
 import express from "express";
 import { randomUUID } from "node:crypto";
 
-const router = express.Router();
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -170,7 +176,12 @@ async function createPendingActionRecord({
   }
 }
 
-router.post("/stream", async (req, res) => {
+export function createStreamRouter({
+  getGraphRuntime: resolveGraphRuntime = getGraphRuntime
+} = {}) {
+  const router = express.Router();
+
+  router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
   const preferredProvider = req.body?.preferredProvider;
@@ -225,6 +236,60 @@ router.post("/stream", async (req, res) => {
     }
   }
 
+  const useMock = process.env.WCM39_MOCK_GRAPH === "true";
+
+  // WCM-69: Tier-aware quota gating.
+  // Free-tier routing (e.g. gemini-3.5-flash-lite) is exempt from hard daily spend blocks;
+  // premium / monitored paths reserve quota up front and reconcile/release after execution.
+  let quotaReservation = { allowed: true, exempt: true, reservedTokens: 0 };
+  let quotaModelName = null;
+  let quotaSettled = false;
+
+  if (!useMock) {
+    const quotaTier = normalizeModelTier(req.body?.tier);
+    const quotaProvider =
+      process.env.MOCK_AGENTS === "true" && quotaTier === "premium"
+        ? "mock"
+        : (preferredProvider || "gemini");
+    quotaModelName =
+      quotaProvider === "mock"
+        ? "mock-model"
+        : resolveProviderModelName(quotaProvider, quotaTier);
+    const estimatedTokens = Math.max(
+      500,
+      Math.min(4000, Math.ceil(prompt.trim().length / 4) + 500)
+    );
+
+    try {
+      quotaReservation = await reserveQuota({
+        userId,
+        provider: quotaProvider,
+        modelName: quotaModelName,
+        tier: quotaTier,
+        estimatedTokens
+      });
+    } catch (err) {
+      console.error("[WCM-69] Stream quota reservation failed:", err.message);
+      return res.status(500).json({
+        error: "QUOTA_CHECK_FAILED",
+        message: "Failed to verify daily token quota."
+      });
+    }
+
+    if (!quotaReservation.allowed) {
+      const status =
+        quotaReservation.reason === "DAILY_QUOTA_EXCEEDED" ? 429 : 403;
+      return res.status(status).json({
+        error: quotaReservation.reason,
+        message:
+          quotaReservation.reason === "DAILY_QUOTA_EXCEEDED"
+            ? "Daily token quota exceeded. Use the free tier or wait for the daily UTC reset."
+            : "Requested model is not permitted under the active quota policy.",
+        remainingTokens: quotaReservation.remainingTokens ?? 0
+      });
+    }
+  }
+
   let sessionId;
   try {
     sessionId = await ensureSessionForStream({
@@ -238,6 +303,16 @@ router.post("/stream", async (req, res) => {
       content: prompt.trim()
     });
   } catch (err) {
+    if (quotaReservation.reservedTokens > 0 && quotaModelName && !quotaSettled) {
+      quotaSettled = true;
+      await releaseQuota({
+        userId,
+        modelName: quotaModelName,
+        tokens: quotaReservation.reservedTokens
+      }).catch((releaseErr) =>
+        console.error("[WCM-69] Failed to release stream quota after session error:", releaseErr.message)
+      );
+    }
     return res.status(err.status || 500).json({
       error: err.code || err.message || "SESSION_ERROR",
       message: err.message
@@ -277,6 +352,34 @@ router.post("/stream", async (req, res) => {
 
   let assistantBuffer = "";
   let assistantAgent = "specialist";
+  let actualTokensUsed = 0;
+  let sawUsageSpan = false;
+
+  const settleStreamQuota = async ({ failedOrCancelled = false, awaitingApproval = false } = {}) => {
+    if (quotaSettled || quotaReservation.reservedTokens <= 0 || !quotaModelName) {
+      return;
+    }
+    quotaSettled = true;
+
+    try {
+      if (sawUsageSpan) {
+        await reconcileQuota({
+          userId,
+          modelName: quotaModelName,
+          reservedTokens: quotaReservation.reservedTokens,
+          actualTokens: actualTokensUsed
+        });
+      } else if (failedOrCancelled || awaitingApproval) {
+        await releaseQuota({
+          userId,
+          modelName: quotaModelName,
+          tokens: quotaReservation.reservedTokens
+        });
+      }
+    } catch (releaseErr) {
+      console.error("[WCM-69] Failed to reconcile stream quota:", releaseErr.message);
+    }
+  };
 
   try {
     sendSSE(res, "ready", {
@@ -299,8 +402,6 @@ router.post("/stream", async (req, res) => {
       }
     };
 
-    const useMock = process.env.WCM39_MOCK_GRAPH === "true";
-
     const result = useMock
       ? await runMockStream({
           signal: controller.signal,
@@ -308,10 +409,16 @@ router.post("/stream", async (req, res) => {
           send
         })
       : await (async () => {
-          const { graph } = await getGraphRuntime();
+          const { graph } = await resolveGraphRuntime();
 
           return withTraceSpanHandler(
-            (span) => send("model_span", span),
+            (span) => {
+              if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
+                actualTokensUsed += span.totalTokens;
+                sawUsageSpan = true;
+              }
+              return send("model_span", span);
+            },
             () => withFailoverEventHandler(
               (event) => {
                 const reasonText = String(event?.reason || event?.error || event?.code || "");
@@ -321,7 +428,7 @@ router.post("/stream", async (req, res) => {
                 }
                 return send("failover", event);
               },
-                            () => withPreferredProvider(
+              () => withPreferredProvider(
                 preferredProvider,
                 () => runGraphStream({
                   graph,
@@ -340,6 +447,11 @@ router.post("/stream", async (req, res) => {
             )
           );
         })();
+
+    await settleStreamQuota({
+      failedOrCancelled: result.status === "cancelled",
+      awaitingApproval: result.status === "awaiting_approval"
+    });
 
     if (result.status === "completed" && assistantBuffer.trim()) {
       await saveSessionMessage({
@@ -364,6 +476,8 @@ router.post("/stream", async (req, res) => {
       });
     }
   } catch (error) {
+    await settleStreamQuota({ failedOrCancelled: true });
+
     if (isAbortError(error, controller.signal)) {
       return;
     }
@@ -377,6 +491,7 @@ router.post("/stream", async (req, res) => {
       sendSSE(res, "error", formatStreamError(error));
     }
   } finally {
+    await settleStreamQuota({ failedOrCancelled: true });
     clearInterval(heartbeat);
     res.removeListener("close", onClose);
     activeStreams.delete(streamId);
@@ -406,4 +521,7 @@ router.post("/stream/:streamId/cancel", (req, res) => {
   });
 });
 
-export default router;
+  return router;
+}
+
+export default createStreamRouter();
