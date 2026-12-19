@@ -55,6 +55,28 @@ export default function MonitoringDashboard({
 
   const providers = Array.isArray(summary?.providers) ? summary.providers : [];
   const models = Array.isArray(summary?.models) ? summary.models : [];
+  const byModel = Array.isArray(summary?.byModel) ? summary.byModel : [];
+  const rawTierSplit =
+    summary?.tierSplit && typeof summary.tierSplit === 'object'
+      ? summary.tierSplit
+      : null;
+  const freeTokens = Number(rawTierSplit?.freeTokens || 0);
+  const premiumTokens = Number(rawTierSplit?.premiumTokens || 0);
+  const tierTotalTokens = Number(rawTierSplit?.totalTokens || 0);
+  const freeRequests = Number(rawTierSplit?.freeRequests || 0);
+  const premiumRequests = Number(rawTierSplit?.premiumRequests || 0);
+  const tierTotalRequests = freeRequests + premiumRequests;
+  const rawFreeShare = Number(rawTierSplit?.freeSharePercent);
+  const freeSharePercent =
+    tierTotalTokens > 0 && Number.isFinite(rawFreeShare)
+      ? Math.max(0, Math.min(100, rawFreeShare))
+      : 0;
+  const premiumSharePercent =
+    tierTotalTokens > 0
+      ? Math.max(0, Math.min(100, Math.round((100 - freeSharePercent) * 10) / 10))
+      : 0;
+  const hasTierUsage =
+    byModel.length > 0 || tierTotalRequests > 0 || tierTotalTokens > 0;
   const providerByName = new Map(
     providers.map((provider) => [String(provider.provider).toLowerCase(), provider])
   );
@@ -318,6 +340,147 @@ export default function MonitoringDashboard({
                     );
                   })}
                 </div>
+              </div>
+
+              <div className="mt-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#343750]">
+                    Model & tier governance
+                  </h3>
+                  {hasTierUsage && (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        freeSharePercent >= 50
+                          ? 'bg-[#EFFAF6] text-[#2A6F5B]'
+                          : 'bg-[#F3F1FC] text-[#5A5FA8]'
+                      }`}
+                    >
+                      {freeSharePercent}% routed to Free tier
+                    </span>
+                  )}
+                </div>
+
+                {!hasTierUsage ? (
+                  <p className="mt-3 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-6 text-center text-xs text-[#8589A2]">
+                    No model usage recorded today yet. Free vs. Premium routing split and per-model metrics will appear after the first request.
+                  </p>
+                ) : (
+                  <>
+                    <div className="mt-3 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#343750]">
+                          Free vs. Premium token split
+                        </span>
+                        <span className="font-mono text-[11px] text-[#666A85]">
+                          {formatTokens(tierTotalTokens)} tok · {tierTotalRequests.toLocaleString()} req
+                        </span>
+                      </div>
+
+                      <div
+                        className="mt-3 flex h-2.5 w-full overflow-hidden rounded-full bg-[#EAE7F5]"
+                        role="progressbar"
+                        aria-label="Free tier share of tokens today"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(freeSharePercent)}
+                      >
+                        {freeTokens > 0 && (
+                          <div
+                            className="h-full bg-[#36A281] transition-[width]"
+                            style={{ width: `${freeSharePercent}%` }}
+                          />
+                        )}
+                        {premiumTokens > 0 && (
+                          <div
+                            className={`h-full bg-[#7770D6] transition-[width] ${
+                              freeTokens > 0 ? 'border-l border-white/80' : ''
+                            }`}
+                            style={{ width: `${premiumSharePercent}%` }}
+                          />
+                        )}
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#555975]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-full bg-[#36A281]" />
+                          <span className="font-semibold text-[#2A6F5B]">Free tier</span>
+                          <span className="font-mono text-[#2B2E45]">
+                            {formatTokens(freeTokens)} tok
+                          </span>
+                          <span className="text-[#8589A2]">
+                            · {freeRequests.toLocaleString()} req ({freeSharePercent}%)
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-full bg-[#7770D6]" />
+                          <span className="font-semibold text-[#5A5FA8]">Premium tier</span>
+                          <span className="font-mono text-[#2B2E45]">
+                            {formatTokens(premiumTokens)} tok
+                          </span>
+                          <span className="text-[#8589A2]">
+                            · {premiumRequests.toLocaleString()} req ({premiumSharePercent}%)
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 overflow-x-auto rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE]">
+                      <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[#E9E6F4] text-[#8589A2]">
+                            <th className="px-3.5 py-2.5 font-semibold">Model</th>
+                            <th className="px-3.5 py-2.5 font-semibold">Provider</th>
+                            <th className="px-3.5 py-2.5 font-semibold">Tier</th>
+                            <th className="px-3.5 py-2.5 text-right font-semibold">Requests</th>
+                            <th className="px-3.5 py-2.5 text-right font-semibold">Tokens</th>
+                            <th className="px-3.5 py-2.5 text-right font-semibold">Avg latency</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {byModel.map((row, idx) => {
+                            const isPremium =
+                              String(row?.tier || '').toLowerCase() === 'premium';
+                            return (
+                              <tr
+                                key={`${row?.provider || 'unknown'}:${row?.modelName || idx}`}
+                                className="border-b border-[#F1EEF7] text-[#555975] last:border-b-0"
+                              >
+                                <th className="px-3.5 py-2.5 font-mono text-[11px] font-semibold text-[#2B2E45]">
+                                  {row?.modelName || '—'}
+                                </th>
+                                <td className="px-3.5 py-2.5">
+                                  {providerLabel(String(row?.provider || '').toLowerCase()) || '—'}
+                                </td>
+                                <td className="px-3.5 py-2.5">
+                                  <span
+                                    className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      isPremium
+                                        ? 'bg-[#F3F1FC] text-[#5A5FA8]'
+                                        : 'bg-[#EFFAF6] text-[#2A6F5B]'
+                                    }`}
+                                  >
+                                    {isPremium ? 'Premium' : 'Free'}
+                                  </span>
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono">
+                                  {formatTokens(row?.requests)}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono font-semibold text-[#2B2E45]">
+                                  {formatTokens(row?.tokensToday)}
+                                </td>
+                                <td className="px-3.5 py-2.5 text-right font-mono">
+                                  {row?.avgLatencyMs == null
+                                    ? '—'
+                                    : formatMetric(row.avgLatencyMs, ' ms')}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="mt-6 overflow-x-auto">

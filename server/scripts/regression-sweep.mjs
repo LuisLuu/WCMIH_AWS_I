@@ -26,6 +26,10 @@ const SUITES = [
   'tests/test-wcm69-quota-gating.mjs',
   'tests/test-wcm72-stream-hardening.mjs',
   'tests/test-wcm73-keyring-hardening.mjs',
+  'tests/test-wcm77-supervisor-splitting.mjs',
+  'tests/test-wcm78-graph-subtasks.mjs',
+  'tests/test-wcm79-decision-persistence.mjs',
+  'tests/test-wcm81-tier-governance.mjs',
 ];
 
 function extractCounts(output) {
