@@ -11,6 +11,7 @@
     "test:wcm53": "node test-wcm53-failover.mjs",
     "test:wcm54": "node test-wcm54-storage.mjs",
     "test:wcm44": "node test-wcm44-sessions.mjs",
+    "test:regression": "node scripts/regression-sweep.mjs",
     "db:migrate": "node src/db/migrate.js",
     "db:seed": "node src/db/seed.js"
   },

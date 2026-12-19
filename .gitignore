@@ -1,14 +1,35 @@
+# Dependencies
 node_modules/
-backend/node_modules/
+server/node_modules/
+client/node_modules/
+
+# Environment files (keep *.example templates tracked)
 .env
-backend/.env
+.env.*
+server/.env
+server/.env.*
+client/.env
+client/.env.*
+!.env.example
+!.env.prod.example
+!server/.env.example
+!client/.env.example
+
+# Local storage & build outputs
 .storage/
 server/storage/
-.DS_Store
-# Frontend build output
 client/dist/
-
-# Local dependencies
-client/node_modules/
+server/dist/
+dist/
 .vite/
-client/node_modules/.env.prod
+coverage/
+
+# Logs, scratch tracks & temporary artifacts
+Work_tracks/*.txt
+*.log
+npm-debug.log*
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
