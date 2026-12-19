@@ -19,7 +19,7 @@
    - Toggle between **Logs** and **Office** modes in the progression header and verify active chat history remains intact.
 4. **Manual Provider Routing:**
    - Ensure the target provider key (e.g., Gemini, Groq, or OpenRouter) is configured in `server/.env` or saved in the **Vault / Key Ring** (if an unconfigured provider is selected, the system safely falls back to an available configured provider).
-   - Switch routing mode to **Manual**, select a configured provider (verified with `Gemini` -> `gemini-2.5-flash-lite`), send a message, and confirm `Dispatching (MANUAL - <PROVIDER>)` in `ProgressionPane`.
+   - Switch routing mode to **Manual**, select a configured provider (e.g., `Gemini` -> `gemini-3.5-flash-lite` on Free tier or `gemini-3-flash-preview` on Premium tier), send a message, and confirm `Dispatching (MANUAL - <PROVIDER>)` in `ProgressionPane`.
 5. **Human-in-the-Loop (HITL) Checkpoint:**
    - Send a planning/deployment prompt (e.g., `"Create a deployment plan for a production PostgreSQL cluster on AWS"`).
    - Confirm the Checkpoint Card pauses execution; click **Approve** or **Downgrade** to resume and render the specialist response.
