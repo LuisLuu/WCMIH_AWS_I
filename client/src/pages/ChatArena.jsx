@@ -156,6 +156,7 @@ export default function ChatArena({
     const task = {
       controller: new AbortController(),
       streamId: null,
+      sessionId: activeSessionId || null,
       stopRequested: false,
     };
 
@@ -262,6 +263,7 @@ export default function ChatArena({
           if (event === 'ready') {
             task.streamId = data.streamId;
             if (data.sessionId) {
+              task.sessionId = data.sessionId;
               if (data.sessionId !== activeSessionId) {
                 attachSessionId(data.sessionId);
               }
