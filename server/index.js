@@ -10,6 +10,8 @@ import verifyToken from './src/api/middlewares/auth.js';
 import wcm30Router from './src/api/routes/wcm30.js';
 import keyRingRouter from './src/api/routes/keyRing.js';
 import vaultRouter from './src/api/routes/vault.js';
+import { isRecoverableStreamRejection } from './src/services/modelExecutionGuard.js';
+import { getStreamErrorDiagnostics } from './src/streaming/streamErrorFormatter.js';
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
 const CLIENT_URL = process.env.CLIENT_URL;
@@ -80,6 +82,12 @@ app.use('/api/vault', verifyToken, vaultRouter);
 
 // Global JSON error handler (Express 5)
 app.use((err, req, res, next) => {
+  if (res.headersSent) {
+    if (!res.destroyed && !res.writableEnded) {
+      res.end();
+    }
+    return;
+  }
   if (err?.message === 'CORS_NOT_ALLOWED') {
     return res.status(403).json({ error: 'Origin not allowed' });
   }
@@ -90,6 +98,23 @@ app.use((err, req, res, next) => {
   const status = Number(err?.status || err?.statusCode || 500);
   return res.status(status).json({
     error: status >= 500 ? 'Internal server error' : err.message,
+  });
+});
+
+// WCM-72: Prevent transient upstream SSE stream / abort rejections (e.g.
+// @google/generative-ai orphaned teed stream promises) from crashing node --watch,
+// without swallowing genuine programming bugs.
+process.on('unhandledRejection', (reason) => {
+  if (isRecoverableStreamRejection(reason)) {
+    console.warn('[server/stream-rejection] Ignored transient stream/abort rejection:', {
+      cause: getStreamErrorDiagnostics(reason),
+    });
+    return;
+  }
+
+  console.error('[server/fatal] Unhandled promise rejection:', reason);
+  setImmediate(() => {
+    throw reason instanceof Error ? reason : new Error(String(reason));
   });
 });
 

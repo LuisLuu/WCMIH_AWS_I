@@ -77,11 +77,14 @@ export const GraphState = Annotation.Root({
   })
 });
 
-async function supervisorNode(state, router = routeIntent) {
+async function supervisorNode(state, router = routeIntent, config = {}) {
+  const signal = config?.signal;
+  signal?.throwIfAborted();
+
   const result = await router(
     state.prompt,
     state.taskId,
-    { userId: state.userId }
+    { userId: state.userId, signal }
   );
 
   return {
@@ -152,7 +155,10 @@ function routeToSpecialist(state) {
 }
 
 // Default generic specialist node (preserves backward compatibility with WCM-35/36 mocks)
-async function specialistNode(state) {
+async function specialistNode(state, config = {}) {
+  const signal = config?.signal;
+  signal?.throwIfAborted();
+
   const specialist = state.specialist ?? "general";
   let output;
   if (process.env.MOCK_AGENTS === "true") {
@@ -174,8 +180,12 @@ async function specialistNode(state) {
     } = await executeModelWithFailover({
       userId: state.userId,
       tier: state.targetModel,
-      execute: async ({ model }) => collectModelStream(model, messages)
+      signal,
+      execute: async ({ model, signal: attemptSignal }) =>
+        collectModelStream(model, messages, { signal: attemptSignal })
     });
+
+    signal?.throwIfAborted();
 
     if (!content.trim()) {
       throw new Error("SPECIALIST_RETURNED_EMPTY_RESPONSE");
@@ -209,11 +219,15 @@ async function specialistNode(state) {
 }
 
 // Specialized retrieval agent node (WCM-38 / Track 2)
-async function retrievalSpecialistNode(state) {
+async function retrievalSpecialistNode(state, config = {}) {
+  const signal = config?.signal;
+  signal?.throwIfAborted();
+
   const result = await invokeRetrievalAgent(state.prompt, {
     userId: state.userId,
     sessionId: state.taskId,
-    targetModel: state.targetModel
+    targetModel: state.targetModel,
+    signal
   });
   const output = result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`;
   return {
@@ -229,11 +243,15 @@ async function retrievalSpecialistNode(state) {
 }
 
 // Specialized architecture & execution agent node (WCM-46 / Track 2)
-async function architectSpecialistNode(state) {
+async function architectSpecialistNode(state, config = {}) {
+  const signal = config?.signal;
+  signal?.throwIfAborted();
+
   const result = await invokeArchitectAgent(state.prompt, {
     taskId: state.taskId,
     userId: state.userId,
-    targetModel: state.targetModel
+    targetModel: state.targetModel,
+    signal
   });
   const output = result.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${state.prompt}`;
   return {
@@ -255,7 +273,7 @@ export function createProjectGraph(
   const workflow = new StateGraph(GraphState)
     .addNode(
       "supervisor_node",
-      (state) => supervisorNode(state, router)
+      (state, config) => supervisorNode(state, router, config)
     )
     .addNode("human_approval_node", humanApprovalNode)
     .addNode("specialist_node", specialistNode)

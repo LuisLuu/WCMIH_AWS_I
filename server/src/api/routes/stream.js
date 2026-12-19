@@ -342,11 +342,24 @@ export function createStreamRouter({
     }
   };
 
+  const onSocketError = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error("CLIENT_DISCONNECTED"));
+    }
+  };
+
   res.once("close", onClose);
+  res.once("error", onSocketError);
 
   const heartbeat = setInterval(() => {
-    if (!res.destroyed && !res.writableEnded) {
-      res.write(": heartbeat\n\n");
+    if (!res.destroyed && !res.writableEnded && !res.socket?.destroyed) {
+      try {
+        res.write(": heartbeat\n\n");
+      } catch {
+        if (!controller.signal.aborted) {
+          controller.abort(new Error("CLIENT_DISCONNECTED"));
+        }
+      }
     }
   }, 15000);
 
@@ -398,7 +411,9 @@ export function createStreamRouter({
         assistantAgent = "specialist";
       }
       if (!sendSSE(res, event, data)) {
-        controller.abort();
+        if (!controller.signal.aborted) {
+          controller.abort(new Error("CLIENT_DISCONNECTED"));
+        }
       }
     };
 
@@ -410,6 +425,9 @@ export function createStreamRouter({
         })
       : await (async () => {
           const { graph } = await resolveGraphRuntime();
+          if (controller.signal.aborted) {
+            return { status: "cancelled" };
+          }
 
           return withTraceSpanHandler(
             (span) => {
@@ -453,7 +471,7 @@ export function createStreamRouter({
       awaitingApproval: result.status === "awaiting_approval"
     });
 
-    if (result.status === "completed" && assistantBuffer.trim()) {
+    if (result.status === "completed" && !controller.signal.aborted && assistantBuffer.trim()) {
       await saveSessionMessage({
         sessionId,
         role: "assistant",
@@ -479,6 +497,13 @@ export function createStreamRouter({
     await settleStreamQuota({ failedOrCancelled: true });
 
     if (isAbortError(error, controller.signal)) {
+      if (!res.destroyed && !res.writableEnded) {
+        sendSSE(res, "cancelled", {
+          streamId,
+          sessionId,
+          status: "cancelled"
+        });
+      }
       return;
     }
 
@@ -494,6 +519,7 @@ export function createStreamRouter({
     await settleStreamQuota({ failedOrCancelled: true });
     clearInterval(heartbeat);
     res.removeListener("close", onClose);
+    res.removeListener("error", onSocketError);
     activeStreams.delete(streamId);
 
     if (!res.destroyed && !res.writableEnded) {
@@ -513,7 +539,9 @@ router.post("/stream/:streamId/cancel", (req, res) => {
     });
   }
 
-  stream.controller.abort();
+  if (!stream.controller.signal.aborted) {
+    stream.controller.abort(new Error("STREAM_CANCELLED"));
+  }
 
   return res.status(200).json({
     status: "cancellation_requested",

@@ -4,8 +4,10 @@ import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages
 import {
   LIVE_PROVIDER_MODELS,
   executeModelWithFailover,
+  getActiveAbortSignal,
   recordProviderUsage
 } from "../config/models.js";
+import { isAbortError } from "../streaming/streamErrorFormatter.js";
 
 
 export const escalationSchema = z.object({
@@ -112,8 +114,11 @@ function mockRoute(prompt, taskId) {
 export async function routeIntent(
   prompt,
   taskId,
-  { model, userId } = {}
+  { model, userId, signal } = {}
 ) {
+  const effectiveSignal = signal ?? getActiveAbortSignal();
+  effectiveSignal?.throwIfAborted();
+
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new Error("Prompt must be a non-empty string");
   }
@@ -130,8 +135,12 @@ export async function routeIntent(
     new SystemMessage(SYSTEM_PROMPT),
     new HumanMessage(prompt)
   ];
+
+  const invokeOptions = effectiveSignal ? { signal: effectiveSignal } : undefined;
   
 const executeForModel = async (modelInstance) => {
+    effectiveSignal?.throwIfAborted();
+
     if (typeof modelInstance.withStructuredOutput !== "function") {
       throw new Error("Supervisor model does not support structured output");
     }
@@ -146,7 +155,10 @@ const executeForModel = async (modelInstance) => {
     const usageEntries = [];
     const initialStartedAt = performance.now();
     try {
-      response = await structuredModel.invoke(messages);
+      response = invokeOptions
+        ? await structuredModel.invoke(messages, invokeOptions)
+        : await structuredModel.invoke(messages);
+      effectiveSignal?.throwIfAborted();
       if (response?.raw) {
         usageEntries.push({
           response: response.raw,
@@ -159,8 +171,11 @@ const executeForModel = async (modelInstance) => {
         decision = result.data;
       }
     } catch (error) {
-      if (error?.name !== "OutputParserException" &&
-          error?.name !== "ZodError") {
+      if (
+        isAbortError(error, effectiveSignal) ||
+        (error?.name !== "OutputParserException" &&
+          error?.name !== "ZodError")
+      ) {
         throw error;
       }
       response = {
@@ -169,13 +184,14 @@ const executeForModel = async (modelInstance) => {
     }
 
     if (!decision) {
+      effectiveSignal?.throwIfAborted();
       const invalidOutput = response?.raw?.content ??
         response?.raw?.text ??
         response?.raw ??
         response?.parsed ??
         response;
       const repairStartedAt = performance.now();
-      const repairResponse = await modelInstance.invoke([
+      const repairMessages = [
         ...messages,
         new AIMessage(
           typeof invalidOutput === "string"
@@ -186,7 +202,11 @@ const executeForModel = async (modelInstance) => {
           "Repair your previous response exactly once. Return only valid JSON with keys mode, targetModel, specialist, and steps. " +
           "mode must be DIRECT or ESCALATE; targetModel must be free or premium; specialist must be general, coding, database, retrieval, infrastructure, or architect; steps must contain at most 8 non-empty strings."
         )
-      ]);
+      ];
+      const repairResponse = invokeOptions
+        ? await modelInstance.invoke(repairMessages, invokeOptions)
+        : await modelInstance.invoke(repairMessages);
+      effectiveSignal?.throwIfAborted();
       const repairLatencyMs = Math.max(1, Math.round(performance.now() - repairStartedAt));
       const repairedText = typeof repairResponse?.content === "string"
         ? repairResponse.content
@@ -219,9 +239,12 @@ const executeForModel = async (modelInstance) => {
   } else {
     result = await executeModelWithFailover({
       userId,
+      signal: effectiveSignal,
       execute: ({ model: providerModel }) => executeForModel(providerModel)
     });
   }
+
+  effectiveSignal?.throwIfAborted();
 
   const { decision, response } = result;
   const provider = result.provider ?? model?.provider;

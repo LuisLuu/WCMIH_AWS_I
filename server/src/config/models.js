@@ -84,16 +84,48 @@ const PROVIDERS = [
   },
   {
     name: "gemini",
-    create: (apiKey, modelName) => new ChatGoogleGenerativeAI({
-      model: modelName,
-      apiKey,
-      maxRetries: 0
-    })
+    create: (apiKey, modelName) => {
+      const instance = new ChatGoogleGenerativeAI({
+        model: modelName,
+        apiKey,
+        maxRetries: 0
+      });
+      if (
+        instance?.client &&
+        typeof instance.client.generateContentStream === "function"
+      ) {
+        const originalGenerateContentStream =
+          instance.client.generateContentStream.bind(instance.client);
+        instance.client.generateContentStream = async (...args) => {
+          const result = await originalGenerateContentStream(...args);
+          // Neutralize the orphaned teed response promise in @google/generative-ai
+          // so dropped SSE chunks or aborts never cause unhandledRejection crashes.
+          result?.response?.catch(() => {});
+          return result;
+        };
+      }
+      return instance;
+    }
   }
 ];
 
 // WCM-62: Request-scoped manual provider preference.
 const providerPreferenceContext = new AsyncLocalStorage();
+
+// WCM-72: Request-scoped AbortSignal fallback for deep model calls.
+const abortSignalContext = new AsyncLocalStorage();
+
+export function withAbortSignal(signal, operation) {
+  if (typeof operation !== "function") {
+    throw new TypeError("INVALID_ABORT_SIGNAL_OPERATION");
+  }
+
+  return abortSignalContext.run(signal ?? null, operation);
+}
+
+export function getActiveAbortSignal() {
+  return abortSignalContext.getStore() ?? undefined;
+}
 
 export const ALLOWED_PREFERRED_PROVIDERS = Object.freeze([
   "gemini",
@@ -213,47 +245,110 @@ export function extractProviderUsage(response) {
   };
 }
 
-export async function collectModelStream(model, messages) {
+export async function collectModelStream(model, messages, { signal } = {}) {
+  const effectiveSignal = signal ?? abortSignalContext.getStore() ?? undefined;
+  effectiveSignal?.throwIfAborted();
+
   const startedAt = performance.now();
   let content = "";
   let usageResponse = null;
   let ttftMs = null;
 
-  for await (const chunk of await model.stream(messages)) {
-    if (chunk && typeof chunk === "object") {
-      if (
-        usageResponse &&
-        typeof usageResponse.concat === "function" &&
-        typeof chunk.concat === "function"
-      ) {
-        usageResponse = usageResponse.concat(chunk);
-      } else if (!usageResponse || extractProviderUsage(chunk)) {
+  const stream = await (
+    effectiveSignal
+      ? model.stream(messages, { signal: effectiveSignal })
+      : model.stream(messages)
+  );
+  const iterator = stream[Symbol.asyncIterator]();
+
+  const closeStream = () => {
+    try {
+      if (typeof stream?.cancel === "function") {
+        Promise.resolve(stream.cancel()).catch(() => {});
+      } else if (typeof iterator?.return === "function") {
+        Promise.resolve(iterator.return()).catch(() => {});
+      }
+    } catch {
+      // Ignore cleanup errors during abort
+    }
+  };
+
+  let onAbort = null;
+  let abortPromise = null;
+  if (effectiveSignal) {
+    abortPromise = new Promise((_, reject) => {
+      onAbort = () => {
+        closeStream();
+        reject(
+          effectiveSignal.reason instanceof Error
+            ? effectiveSignal.reason
+            : Object.assign(new Error("STREAM_ABORTED"), { name: "AbortError" })
+        );
+      };
+      if (effectiveSignal.aborted) {
+        onAbort();
+      } else {
+        effectiveSignal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+    abortPromise.catch(() => {});
+  }
+
+  try {
+    while (true) {
+      effectiveSignal?.throwIfAborted();
+      const nextPromise = iterator.next();
+      if (effectiveSignal) {
+        nextPromise.catch(() => {});
+      }
+      const step = abortPromise
+        ? await Promise.race([nextPromise, abortPromise])
+        : await nextPromise;
+      if (step.done) break;
+
+      effectiveSignal?.throwIfAborted();
+      const chunk = step.value;
+
+      if (chunk && typeof chunk === "object") {
+        if (
+          usageResponse &&
+          typeof usageResponse.concat === "function" &&
+          typeof chunk.concat === "function"
+        ) {
+          usageResponse = usageResponse.concat(chunk);
+        } else if (!usageResponse || extractProviderUsage(chunk)) {
+          usageResponse = chunk;
+        }
+      } else if (!usageResponse) {
         usageResponse = chunk;
       }
-    } else if (!usageResponse) {
-      usageResponse = chunk;
-    }
 
-    let piece = "";
-    if (typeof chunk === "string") {
-      piece = chunk;
-    } else if (typeof chunk?.content === "string") {
-      piece = chunk.content;
-    } else if (Array.isArray(chunk?.content)) {
-      piece = chunk.content
-        .filter((part) => typeof part?.text === "string")
-        .map((part) => part.text)
-        .join("");
-    }
-
-    if (piece) {
-      if (ttftMs === null) {
-        ttftMs = Math.max(0, Math.round(performance.now() - startedAt));
+      let piece = "";
+      if (typeof chunk === "string") {
+        piece = chunk;
+      } else if (typeof chunk?.content === "string") {
+        piece = chunk.content;
+      } else if (Array.isArray(chunk?.content)) {
+        piece = chunk.content
+          .filter((part) => typeof part?.text === "string")
+          .map((part) => part.text)
+          .join("");
       }
-      content += piece;
+
+      if (piece) {
+        if (ttftMs === null) {
+          ttftMs = Math.max(0, Math.round(performance.now() - startedAt));
+        }
+        content += piece;
+      }
+    }
+  } finally {
+    if (effectiveSignal && onAbort) {
+      effectiveSignal.removeEventListener("abort", onAbort);
     }
   }
 
+  effectiveSignal?.throwIfAborted();
   const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
 
   return { content, usageResponse, latencyMs, ttftMs };
@@ -262,11 +357,15 @@ export async function collectModelStream(model, messages) {
 export async function executeModelWithFailover({
   userId,
   tier = "free",
+  signal,
   execute
 }) {
   if (typeof execute !== "function") {
     throw new Error("INVALID_MODEL_EXECUTION");
   }
+
+  const effectiveSignal = signal ?? abortSignalContext.getStore() ?? undefined;
+  effectiveSignal?.throwIfAborted();
 
   const resolvedTier = normalizeModelTier(tier);
   const configured = process.env.MOCK_AGENTS === "true"
@@ -280,9 +379,14 @@ export async function executeModelWithFailover({
 
   const { provider, value } = await executeWithProviderFailover({
     providers: configured,
+    signal: effectiveSignal,
     execute: async (ctx) => {
+      effectiveSignal?.throwIfAborted();
       const attemptStartedAt = performance.now();
-      const result = await execute(ctx);
+      const result = await execute({
+        ...ctx,
+        signal: effectiveSignal
+      });
       const elapsedMs = Math.max(0, Math.round(performance.now() - attemptStartedAt));
       if (result && typeof result === "object") {
         return {

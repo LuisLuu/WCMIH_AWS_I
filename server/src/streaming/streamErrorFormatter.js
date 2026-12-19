@@ -122,12 +122,77 @@ export function formatFailoverEvent(error, fromProvider, toProvider) {
   };
 }
 
+const TRANSIENT_STREAM_CODE_RE =
+  /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ECONNABORTED|EPIPE|ERR_STREAM_PREMATURE_CLOSE|UND_ERR_SOCKET|UND_ERR_BODY_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT/;
+
+const TRANSIENT_STREAM_MESSAGE_RE =
+  /failed to parse stream|error reading from the stream|error parsing json response|unexpected end of (?:json|stream)|premature close|socket hang up|other side closed/i;
+
 export function isAbortError(error, signal) {
-  return Boolean(
-    signal?.aborted ||
-    error?.name === "AbortError" ||
-    error?.code === "ABORT_ERR"
-  );
+  if (signal?.aborted) {
+    return true;
+  }
+
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const name = String(current.name ?? "");
+    const ctorName = String(current.constructor?.name ?? "");
+    const code = String(current.code ?? "").toUpperCase();
+    const message = String(current.message ?? "");
+
+    if (
+      name === "AbortError" ||
+      name === "ModelAbortError" ||
+      name === "APIUserAbortError" ||
+      name === "GoogleGenerativeAIAbortError" ||
+      ctorName === "AbortError" ||
+      ctorName === "ModelAbortError" ||
+      ctorName === "APIUserAbortError" ||
+      ctorName === "GoogleGenerativeAIAbortError" ||
+      code === "ABORT_ERR" ||
+      /\[GoogleGenerativeAI Error\]:\s*Request aborted/i.test(message) ||
+      /\brequest was aborted\b/i.test(message)
+    ) {
+      return true;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
+}
+
+export function isTransientStreamError(error) {
+  if (!error || typeof error !== "object" || isAbortError(error)) {
+    return false;
+  }
+
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const code = String(current.code ?? "").toUpperCase();
+    const message = String(current.message ?? "");
+
+    if (
+      TRANSIENT_STREAM_CODE_RE.test(code) ||
+      TRANSIENT_STREAM_MESSAGE_RE.test(message)
+    ) {
+      return true;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
 }
 
 export function formatStreamError(error) {
@@ -172,6 +237,15 @@ export function formatStreamError(error) {
       code: "PROVIDER_UNAVAILABLE",
       status: 502,
       message: "The AI provider is temporarily unavailable. Please try again.",
+      retryable: true
+    };
+  }
+
+  if (isTransientStreamError(error)) {
+    return {
+      code: "PROVIDER_UNAVAILABLE",
+      status: 502,
+      message: "The AI provider stream was interrupted. Please try again.",
       retryable: true
     };
   }
