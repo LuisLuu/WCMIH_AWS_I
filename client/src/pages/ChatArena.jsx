@@ -1,5 +1,6 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownCircle,
   CheckCircle2,
   Code2,
@@ -16,6 +17,7 @@ import {
 import { API_URL, apiRequest, streamChat } from '../services/api.js';
 import { useSessions } from '../context/SessionContext.jsx';
 import ProgressionPane from '../components/ProgressionPane.jsx';
+import MarkdownMessage from '../components/MarkdownMessage.jsx';
 
 const QUICKSTARTS = [
   {
@@ -46,6 +48,45 @@ const MANUAL_PROVIDERS = [
   { value: 'openrouter', label: 'OpenRouter' },
 ];
 
+function buildModelSpanEntry(span, fallbackAgent = 'specialist') {
+  if (!span || typeof span !== 'object') return null;
+
+  const modelLabel =
+    span.provider && span.modelName
+      ? `${span.provider} · ${span.modelName}`
+      : span.modelName || span.provider || null;
+
+  const timingParts = [];
+  if (span.ttftMs != null) timingParts.push(`TTFT ${span.ttftMs}ms`);
+  if (span.latencyMs != null) timingParts.push(`${(Number(span.latencyMs) / 1000).toFixed(2)}s`);
+  if (span.tokensPerSec != null) timingParts.push(`${span.tokensPerSec} tok/s`);
+
+  const hasSplitTokens =
+    span.promptTokens != null && span.completionTokens != null && span.totalTokens != null;
+  const tokenPart = hasSplitTokens
+    ? `${span.promptTokens} in → ${span.completionTokens} out (${span.totalTokens} tok)`
+    : span.totalTokens != null
+      ? `${span.totalTokens} tok`
+      : null;
+
+  const detailParts = [];
+  if (tokenPart) detailParts.push(tokenPart);
+  if (timingParts.length > 0) detailParts.push(timingParts.join(' · '));
+
+  return {
+    modelLabel,
+    tokensPerSec: span.tokensPerSec ?? null,
+    totalTokens: Number(span.totalTokens || 0),
+    latencyMs: span.latencyMs != null ? Number(span.latencyMs) : null,
+    entry: {
+      timestamp: span.timestamp || new Date().toISOString(),
+      kind: 'SPAN',
+      title: `${span.agent || fallbackAgent} → ${modelLabel || 'model'}`,
+      detail: detailParts.length > 0 ? detailParts.join(' · ') : null,
+    },
+  };
+}
+
 export default function ChatArena({
   progressionStyle = 'terminal',
   onUsageUpdated,
@@ -73,6 +114,7 @@ export default function ChatArena({
   const [chatWidthPct, setChatWidthPct] = useState(60);
   const [error, setError] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
+  const [approvalQuotaBlocked, setApprovalQuotaBlocked] = useState(null);
 
   const activeRef = useRef(null);
   const scrollEndRef = useRef(null);
@@ -98,6 +140,10 @@ export default function ChatArena({
       setStatus(pendingApproval ? 'awaiting_approval' : 'idle');
     }
   }, [pendingApproval]);
+
+  useEffect(() => {
+    setApprovalQuotaBlocked(null);
+  }, [activeSessionId, pendingApproval?.actionId]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -216,13 +262,18 @@ export default function ChatArena({
 
       if (!response.ok) {
         let message = `HTTP ${response.status}`;
+        let errCode = null;
         try {
           const errBody = await response.json();
+          errCode = errBody?.error || null;
           if (errBody?.message || errBody?.error) {
             message = errBody.message || errBody.error;
           }
         } catch {
           // ignore non-JSON body
+        }
+        if (response.status === 429 || errCode === 'DAILY_QUOTA_EXCEEDED') {
+          onUsageUpdated?.();
         }
         throw new Error(message);
       }
@@ -304,29 +355,16 @@ export default function ChatArena({
           }
 
           if (event === 'model_span') {
-            const modelLabel = `${data.provider} · ${data.modelName}`;
-            const timingParts = [];
-            if (data.ttftMs != null) timingParts.push(`TTFT ${data.ttftMs}ms`);
-            if (data.latencyMs != null) timingParts.push(`${(data.latencyMs / 1000).toFixed(2)}s`);
-            if (data.tokensPerSec != null) timingParts.push(`${data.tokensPerSec} tok/s`);
-
-            updateTurn(turnId, (turn) => ({
-              ...turn,
-              lastModel: modelLabel,
-              lastTokensPerSec: data.tokensPerSec ?? turn.lastTokensPerSec,
-              totalTokens: turn.totalTokens + Number(data.totalTokens || 0),
-              entries: [
-                ...turn.entries,
-                {
-                  timestamp: data.timestamp || new Date().toISOString(),
-                  kind: 'SPAN',
-                  title: `${data.agent || 'specialist'} → ${modelLabel}`,
-                  detail: `${data.promptTokens} in → ${data.completionTokens} out (${data.totalTokens} tok)${
-                    timingParts.length ? ` · ${timingParts.join(' · ')}` : ''
-                  }`,
-                },
-              ],
-            }));
+            const formatted = buildModelSpanEntry(data, 'specialist');
+            if (formatted) {
+              updateTurn(turnId, (turn) => ({
+                ...turn,
+                lastModel: formatted.modelLabel || turn.lastModel,
+                lastTokensPerSec: formatted.tokensPerSec ?? turn.lastTokensPerSec,
+                totalTokens: turn.totalTokens + formatted.totalTokens,
+                entries: [...turn.entries, formatted.entry],
+              }));
+            }
           }
 
           if (event === 'failover') {
@@ -412,6 +450,12 @@ export default function ChatArena({
             setStatus('error');
             const msg = data.message || data.code || 'Stream failed.';
             setError(msg);
+            if (
+              data.code === 'DAILY_QUOTA_EXCEEDED' ||
+              /429|quota|rate.?limit/i.test(`${data.code || ''} ${msg}`)
+            ) {
+              onUsageUpdated?.();
+            }
             updateTurn(turnId, (turn) => ({
               ...turn,
               status: 'error',
@@ -492,6 +536,7 @@ export default function ChatArena({
     if (!pendingApproval?.actionId || decisionBusy) return;
     setDecisionBusy(true);
     setError('');
+    setApprovalQuotaBlocked(null);
 
     try {
       const data = await apiRequest(
@@ -502,24 +547,84 @@ export default function ChatArena({
         }
       );
 
+      const resolvedApproval = pendingApproval;
       setPendingApproval(null);
       setStatus(data.status || 'completed');
 
+      const hitlEntry = {
+        timestamp: new Date().toISOString(),
+        kind: 'HITL',
+        title: `Operator decision: ${decision}`,
+        detail: data.targetModel ? `Target: ${data.targetModel}` : null,
+      };
+
+      const rawSpans =
+        decision === 'REJECT'
+          ? []
+          : Array.isArray(data.modelSpans) && data.modelSpans.length > 0
+            ? data.modelSpans
+            : data.modelSpan
+              ? [data.modelSpan]
+              : [];
+
+      const formattedSpans = rawSpans
+        .map((span) => buildModelSpanEntry(span, data.specialist || resolvedApproval?.specialist || 'specialist'))
+        .filter(Boolean);
+
+      const postEntries = [hitlEntry, ...formattedSpans.map((s) => s.entry)];
+
+      if (decision !== 'REJECT' && formattedSpans.length === 0) {
+        const latencyLabel =
+          data.latencyMs != null ? `${(Number(data.latencyMs) / 1000).toFixed(2)}s` : null;
+        postEntries.push({
+          timestamp: new Date().toISOString(),
+          kind: 'SPAN',
+          title: `${data.specialist || resolvedApproval?.specialist || 'specialist'} → ${
+            data.targetModel || 'free'
+          } tier`,
+          detail: latencyLabel ? `Completed · ${latencyLabel}` : 'Completed',
+        });
+      }
+
+      const addedTokens = formattedSpans.reduce((sum, s) => sum + s.totalTokens, 0);
+      const lastSpan = formattedSpans[formattedSpans.length - 1] || null;
+      const addedLatencyMs =
+        decision === 'REJECT'
+          ? 0
+          : data.latencyMs != null
+            ? Number(data.latencyMs)
+            : lastSpan?.latencyMs != null
+              ? lastSpan.latencyMs
+              : 0;
+
       setTurnTraces((prev) => {
-        if (prev.length === 0) return prev;
+        const nextStatus = decision === 'REJECT' ? 'cancelled' : 'completed';
+        if (prev.length === 0) {
+          return [
+            {
+              id: `turn-resumed-${Date.now()}`,
+              prompt: resolvedApproval?.prompt || 'Resumed approval checkpoint',
+              status: nextStatus,
+              activeSpecialist: data.specialist || resolvedApproval?.specialist || null,
+              lastModel: lastSpan?.modelLabel || null,
+              lastTokensPerSec: lastSpan?.tokensPerSec ?? null,
+              totalTokens: addedTokens,
+              totalLatencyMs: addedLatencyMs,
+              failovers: 0,
+              entries: postEntries,
+            },
+          ];
+        }
         const last = prev[prev.length - 1];
         const updated = {
           ...last,
-          status: decision === 'REJECT' ? 'cancelled' : 'completed',
-          entries: [
-            ...last.entries,
-            {
-              timestamp: new Date().toISOString(),
-              kind: 'HITL',
-              title: `Operator decision: ${decision}`,
-              detail: data.targetModel ? `Target: ${data.targetModel}` : null,
-            },
-          ],
+          status: nextStatus,
+          activeSpecialist: data.specialist || last.activeSpecialist,
+          lastModel: lastSpan?.modelLabel || last.lastModel,
+          lastTokensPerSec: lastSpan?.tokensPerSec ?? last.lastTokensPerSec,
+          totalTokens: last.totalTokens + addedTokens,
+          totalLatencyMs: last.totalLatencyMs + addedLatencyMs,
+          entries: [...last.entries, ...postEntries],
         };
         return [...prev.slice(0, -1), updated];
       });
@@ -536,7 +641,11 @@ export default function ChatArena({
           role: decision === 'REJECT' ? 'system' : 'assistant',
           content: replyText,
           agent: data.specialist || 'specialist',
-          metadata: { decision, targetModel: data.targetModel },
+          metadata: {
+            decision,
+            targetModel: data.targetModel,
+            ...(data.modelSpan ? { modelSpan: data.modelSpan } : {}),
+          },
           created_at: new Date().toISOString(),
         },
       ]);
@@ -544,7 +653,44 @@ export default function ChatArena({
       await refreshSessions();
       onUsageUpdated?.();
     } catch (err) {
-      setError(`Decision failed: ${err.message}`);
+      const isDailyQuotaExceeded =
+        err.status === 429 &&
+        (err.data?.error === 'DAILY_QUOTA_EXCEEDED' ||
+          /DAILY_QUOTA_EXCEEDED/i.test(err.message || ''));
+
+      if (isDailyQuotaExceeded) {
+        const detailMessage =
+          err.data?.message ||
+          'Daily token quota exceeded for premium execution. Downgrade to the free tier or wait for the daily UTC reset.';
+        setApprovalQuotaBlocked({
+          code: err.data?.error || 'DAILY_QUOTA_EXCEEDED',
+          message: detailMessage,
+          remainingTokens: err.data?.remainingTokens ?? 0,
+        });
+        setTurnTraces((prev) => {
+          if (prev.length === 0) return prev;
+          const last = prev[prev.length - 1];
+          return [
+            ...prev.slice(0, -1),
+            {
+              ...last,
+              status: 'awaiting_approval',
+              entries: [
+                ...last.entries,
+                {
+                  timestamp: new Date().toISOString(),
+                  kind: 'ERR',
+                  title: 'Approve blocked (429 DAILY_QUOTA_EXCEEDED)',
+                  detail: 'Checkpoint remains PENDING — click Downgrade (Free Tier) or Reject.',
+                },
+              ],
+            },
+          ];
+        });
+        onUsageUpdated?.();
+      } else {
+        setError(`Decision failed: ${err.data?.message || err.message}`);
+      }
     } finally {
       setDecisionBusy(false);
     }
@@ -805,7 +951,11 @@ export default function ChatArena({
                             )}
                           </div>
                         )}
-                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                        {isUser ? (
+                          <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                        ) : (
+                          <MarkdownMessage content={msg.content} />
+                        )}
                       </div>
                     </div>
                   );
@@ -818,9 +968,13 @@ export default function ChatArena({
                         <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
                         <span>{streamingText ? 'Streaming response...' : 'Routing request...'}</span>
                       </div>
-                      <div className="whitespace-pre-wrap">
-                        {streamingText || 'Analyzing intent and delegating...'}
-                      </div>
+                      {streamingText ? (
+                        <MarkdownMessage content={streamingText} />
+                      ) : (
+                        <div className="whitespace-pre-wrap text-[#737794]">
+                          Analyzing intent and delegating...
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -846,12 +1000,38 @@ export default function ChatArena({
                       </ol>
                     )}
 
+                    {approvalQuotaBlocked && (
+                      <div
+                        role="alert"
+                        className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#F3B9C0] bg-[#FFF5F5] px-3.5 py-3 text-xs text-[#9E3540]"
+                      >
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#C94452]" />
+                        <div className="space-y-1">
+                          <div className="font-bold">
+                            Daily Premium Quota Exhausted (HTTP 429 · {approvalQuotaBlocked.code})
+                          </div>
+                          <p className="leading-relaxed text-[#872E37]">
+                            {approvalQuotaBlocked.message}
+                          </p>
+                          <p className="font-semibold text-[#7A5415]">
+                            This checkpoint is still PENDING. Click{' '}
+                            <span className="underline">Downgrade (Free Tier)</span> below to run on
+                            the exempt free tier, or Reject to cancel.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="mt-4 flex flex-wrap gap-2.5">
                       <button
                         type="button"
                         disabled={decisionBusy || !pendingApproval.actionId}
                         onClick={() => handleApprovalDecision('APPROVE')}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#2E7D67] px-4 py-2 text-xs font-semibold text-white hover:bg-[#256754] disabled:opacity-50"
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                          approvalQuotaBlocked
+                            ? 'border border-[#BFD9D1] bg-[#E8F4F0] text-[#3E6F60] hover:bg-[#D9ECE6]'
+                            : 'bg-[#2E7D67] text-white hover:bg-[#256754]'
+                        }`}
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {decisionBusy ? 'Resuming...' : 'Approve'}
@@ -861,10 +1041,16 @@ export default function ChatArena({
                         type="button"
                         disabled={decisionBusy || !pendingApproval.actionId}
                         onClick={() => handleApprovalDecision('DOWNGRADE')}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E9BE6B] bg-[#FFF1CE] px-4 py-2 text-xs font-semibold text-[#7A5415] hover:bg-[#FDE6AF] disabled:opacity-50"
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold transition-all disabled:opacity-50 ${
+                          approvalQuotaBlocked
+                            ? 'border-[#C47A12] bg-[#D98A1B] text-white shadow-xs ring-2 ring-[#F1CD86] hover:bg-[#BF7814]'
+                            : 'border-[#E9BE6B] bg-[#FFF1CE] text-[#7A5415] hover:bg-[#FDE6AF]'
+                        }`}
                       >
                         <ArrowDownCircle className="h-3.5 w-3.5" />
-                        Downgrade (Free Tier)
+                        {approvalQuotaBlocked
+                          ? 'Downgrade (Free Tier) — Recommended'
+                          : 'Downgrade (Free Tier)'}
                       </button>
 
                       <button

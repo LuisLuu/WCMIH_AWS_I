@@ -172,12 +172,28 @@ export function createActionsRouter({
 
     let actualTokensUsed = 0;
     let sawUsageSpan = false;
+    const capturedSpans = [];
+    const invokeStartedAt = performance.now();
 
     const result = await withTraceSpanHandler(
       (span) => {
         if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
           actualTokensUsed += span.totalTokens;
           sawUsageSpan = true;
+        }
+        if (span && typeof span === "object") {
+          capturedSpans.push({
+            timestamp: span.timestamp || new Date().toISOString(),
+            agent: span.agent || null,
+            provider: span.provider || null,
+            modelName: span.modelName || null,
+            promptTokens: Number.isSafeInteger(span.promptTokens) ? span.promptTokens : null,
+            completionTokens: Number.isSafeInteger(span.completionTokens) ? span.completionTokens : null,
+            totalTokens: Number.isSafeInteger(span.totalTokens) ? span.totalTokens : null,
+            latencyMs: Number.isSafeInteger(span.latencyMs) ? span.latencyMs : null,
+            ttftMs: Number.isSafeInteger(span.ttftMs) ? span.ttftMs : null,
+            tokensPerSec: Number.isFinite(span.tokensPerSec) ? span.tokensPerSec : null
+          });
         }
       },
       () =>
@@ -189,12 +205,29 @@ export function createActionsRouter({
         )
     );
 
+    const executionLatencyMs = Math.max(
+      0,
+      Math.round(performance.now() - invokeStartedAt)
+    );
+
     const expectedStatus =
       decision === "REJECT" ? "rejected" : "completed";
 
     if (result.status !== expectedStatus) {
       throw new Error("Unexpected workflow result");
     }
+
+    const normalizedSpans =
+      decision === "REJECT"
+        ? []
+        : capturedSpans.map((span) => ({
+            ...span,
+            agent: span.agent || result.specialist || "specialist"
+          }));
+    const modelSpan =
+      normalizedSpans.length > 0
+        ? normalizedSpans[normalizedSpans.length - 1]
+        : null;
 
     const databaseStatus =
       decision === "REJECT" ? "REJECTED" : "APPROVED";
@@ -222,7 +255,8 @@ export function createActionsRouter({
         JSON.stringify({
           actionId,
           decision,
-          targetModel: result.targetModel ?? null
+          targetModel: result.targetModel ?? null,
+          ...(modelSpan ? { modelSpan } : {})
         })
       ]
     );
@@ -259,7 +293,10 @@ export function createActionsRouter({
       decision,
       specialist: result.specialist ?? null,
       targetModel: result.targetModel ?? null,
-      output: result.output ?? null
+      output: result.output ?? null,
+      modelSpan,
+      modelSpans: normalizedSpans,
+      latencyMs: decision === "REJECT" ? null : executionLatencyMs
     });
   } catch (error) {
     if (client) {
