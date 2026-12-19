@@ -4,7 +4,8 @@ import { pool } from "../../config/db.js";
 import { getGraph } from "../../agents/graphRuntime.js";
 import {
   normalizeModelTier,
-  resolveProviderModelName
+  resolveProviderModelName,
+  resolveUsageTier
 } from "../../config/models.js";
 import {
   reconcileQuota,
@@ -20,6 +21,26 @@ const validDecisions = new Set([
   "DOWNGRADE",
   "REJECT"
 ]);
+
+export function isBillablePremiumSpan(
+  span,
+  { decision, effectiveTier = "free" } = {}
+) {
+  if (decision === "DOWNGRADE" || decision === "REJECT") {
+    return false;
+  }
+  const spanTier = resolveUsageTier({
+    tier: span?.tier,
+    modelName: span?.modelName
+  });
+  if (spanTier === "free") {
+    return false;
+  }
+  if (spanTier === "premium") {
+    return true;
+  }
+  return normalizeModelTier(effectiveTier) === "premium";
+}
 
 export function createActionsRouter({
   getGraph: resolveGraph = getGraph
@@ -53,6 +74,7 @@ export function createActionsRouter({
   }
 
   let client;
+  let effectiveTier = "free";
   let reservedQuotaTokens = 0;
   let reservedQuotaModel = null;
   let quotaSettled = false;
@@ -123,7 +145,7 @@ export function createActionsRouter({
     // REJECT runs no LLM; DOWNGRADE routes to free tier (exempt);
     // APPROVE enforces the daily token cap on premium / monitored execution.
     if (decision !== "REJECT") {
-      const effectiveTier =
+      effectiveTier =
         decision === "DOWNGRADE"
           ? "free"
           : normalizeModelTier(
@@ -178,15 +200,25 @@ export function createActionsRouter({
     const result = await withTraceSpanHandler(
       (span) => {
         if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
-          actualTokensUsed += span.totalTokens;
           sawUsageSpan = true;
+          if (isBillablePremiumSpan(span, { decision, effectiveTier })) {
+            actualTokensUsed += span.totalTokens;
+          }
         }
         if (span && typeof span === "object") {
+          const spanTier =
+            decision === "DOWNGRADE"
+              ? "free"
+              : resolveUsageTier({
+                  tier: span.tier,
+                  modelName: span.modelName
+                });
           capturedSpans.push({
             timestamp: span.timestamp || new Date().toISOString(),
             agent: span.agent || null,
             provider: span.provider || null,
             modelName: span.modelName || null,
+            tier: spanTier,
             promptTokens: Number.isSafeInteger(span.promptTokens) ? span.promptTokens : null,
             completionTokens: Number.isSafeInteger(span.completionTokens) ? span.completionTokens : null,
             totalTokens: Number.isSafeInteger(span.totalTokens) ? span.totalTokens : null,
@@ -294,6 +326,9 @@ export function createActionsRouter({
       specialist: result.specialist ?? null,
       targetModel: result.targetModel ?? null,
       output: result.output ?? null,
+      ...(Array.isArray(result.subtaskResults) && result.subtaskResults.length > 0
+        ? { subtaskResults: result.subtaskResults }
+        : {}),
       modelSpan,
       modelSpans: normalizedSpans,
       latencyMs: decision === "REJECT" ? null : executionLatencyMs

@@ -41,6 +41,50 @@ export function resolveProviderModelName(providerName, tier = "free") {
   return LIVE_PROVIDER_MODELS[key];
 }
 
+export function resolveUsageTier({ tier = null, modelName = null } = {}) {
+  const candidateModel =
+    typeof modelName === "string" && modelName.trim()
+      ? modelName.trim().toLowerCase()
+      : null;
+
+  if (candidateModel) {
+    const premiumNames = new Set(
+      Object.keys(PREMIUM_PROVIDER_MODELS)
+        .map((providerKey) => {
+          const envOverride = process.env[PREMIUM_MODEL_ENV[providerKey]]?.trim();
+          return (envOverride || PREMIUM_PROVIDER_MODELS[providerKey] || "").toLowerCase();
+        })
+        .filter(Boolean)
+    );
+    if (premiumNames.has(candidateModel)) {
+      return "premium";
+    }
+  }
+
+  if (typeof tier === "string" && tier.trim()) {
+    const normalized = tier.trim().toLowerCase();
+    if (normalized === "premium") return "premium";
+    if (normalized === "free") return "free";
+  }
+
+  if (candidateModel) {
+    const freeNames = new Set(
+      Object.values(LIVE_PROVIDER_MODELS)
+        .map((name) => String(name || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (freeNames.has(candidateModel)) {
+      return "free";
+    }
+  }
+
+  if (typeof tier === "string" && tier.trim()) {
+    return normalizeModelTier(tier);
+  }
+
+  return null;
+}
+
 const PROVIDER_ENV_ALIASES = Object.freeze({
   gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI"],
   groq: ["GROQ_API_KEY", "GROQ"],
@@ -411,6 +455,7 @@ export async function recordProviderUsage({
   response,
   provider,
   modelName,
+  tier = null,
   userId,
   sessionId,
   agentId,
@@ -453,12 +498,17 @@ export async function recordProviderUsage({
 
   const safeLatencyMs = Number.isSafeInteger(latencyMs) && latencyMs >= 0 ? latencyMs : null;
   const safeTtftMs = Number.isSafeInteger(ttftMs) && ttftMs >= 0 ? ttftMs : null;
+  const effectiveModelName = responseModel || modelName;
+  const resolvedTier = resolveUsageTier({
+    tier,
+    modelName: effectiveModelName
+  });
 
   await logModelUsage({
     userId,
     sessionId: sessionId || null,
     provider: actualProvider,
-    modelName: responseModel || modelName,
+    modelName: effectiveModelName,
     agentId,
     promptTokens: usage.promptTokens,
     completionTokens: usage.completionTokens,
@@ -483,7 +533,8 @@ export async function recordProviderUsage({
     timestamp: new Date().toISOString(),
     agent: agentId || "specialist",
     provider: actualProvider,
-    modelName: responseModel || modelName,
+    modelName: effectiveModelName,
+    tier: resolvedTier,
     promptTokens: usage.promptTokens,
     completionTokens: usage.completionTokens,
     totalTokens: usage.totalTokens,
@@ -494,6 +545,7 @@ export async function recordProviderUsage({
 
   return {
     ...usage,
+    tier: resolvedTier,
     latencyMs: safeLatencyMs,
     ttftMs: safeTtftMs,
     tokensPerSec
