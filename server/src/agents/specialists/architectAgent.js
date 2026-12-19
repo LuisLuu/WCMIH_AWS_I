@@ -69,6 +69,7 @@ export async function invokeArchitectAgent(prompt, options = {}) {
     ttftMs
   } = await executeModelWithFailover({
     userId: options.userId,
+    tier: options.targetModel,
     execute: async ({ model }) => collectModelStream(model, messages)
   });
   if (options.userId && provider !== "mock") {
