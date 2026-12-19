@@ -7,7 +7,41 @@ import {
 
 const ALGORITHM = "aes-256-gcm";
 const VERSION = 2;
+const GCM_IV_BYTES = 12;
+const GCM_AUTH_TAG_BYTES = 16;
+const STRICT_BASE64_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 let kmsClient;
+
+function decodeStrictBase64(value) {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    !STRICT_BASE64_PATTERN.test(value)
+  ) {
+    throw new Error("INVALID_KMS_PAYLOAD");
+  }
+  return Buffer.from(value, "base64");
+}
+
+function parseEncryptedEnvelope(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("INVALID_KMS_PAYLOAD");
+  }
+  const iv = decodeStrictBase64(payload.iv);
+  const tag = decodeStrictBase64(payload.tag);
+  const data = decodeStrictBase64(payload.data);
+
+  if (
+    iv.length !== GCM_IV_BYTES ||
+    tag.length !== GCM_AUTH_TAG_BYTES ||
+    data.length === 0
+  ) {
+    throw new Error("INVALID_KMS_PAYLOAD");
+  }
+
+  return { iv, tag, data };
+}
 
 function getLocalKey(value = process.env.LOCAL_KMS_KEY) {
   if (/^[a-fA-F0-9]{64}$/.test(value || "")) {
@@ -73,18 +107,19 @@ function encryptWithDataKey(plaintext, dataKey, encryptionContext) {
   };
 }
 
-function decryptWithDataKey(payload, dataKey, encryptionContext) {
+function decryptWithDataKey(envelope, dataKey, encryptionContext) {
   const decipher = crypto.createDecipheriv(
     ALGORITHM,
     dataKey,
-    Buffer.from(payload.iv, "base64")
+    envelope.iv,
+    { authTagLength: GCM_AUTH_TAG_BYTES }
   );
   if (Object.keys(encryptionContext).length) {
     decipher.setAAD(Buffer.from(JSON.stringify(encryptionContext)));
   }
-  decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
+  decipher.setAuthTag(envelope.tag);
   return Buffer.concat([
-    decipher.update(Buffer.from(payload.data, "base64")),
+    decipher.update(envelope.data),
     decipher.final()
   ]).toString("utf8");
 }
@@ -109,10 +144,11 @@ export async function encrypt(plaintext, context = {}) {
     throw new Error("AWS_KMS_DATA_KEY_UNAVAILABLE");
   }
 
+  const dataKey = Buffer.from(generated.Plaintext);
   try {
     const payload = encryptWithDataKey(
       plaintext,
-      Buffer.from(generated.Plaintext),
+      dataKey,
       encryptionContext
     );
     return {
@@ -122,27 +158,35 @@ export async function encrypt(plaintext, context = {}) {
       encryptedDataKey: Buffer.from(generated.CiphertextBlob).toString("base64")
     };
   } finally {
+    dataKey.fill(0);
     generated.Plaintext.fill(0);
   }
 }
 
 export async function decrypt(payload, context = {}) {
-  if (!payload || payload.version !== VERSION ||
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+      payload.version !== VERSION ||
       !["local", "aws"].includes(payload.mode)) {
     throw new Error("UNSUPPORTED_KMS_PAYLOAD");
   }
   const encryptionContext = normalizeEncryptionContext(context);
+  const envelope = parseEncryptedEnvelope(payload);
 
   if (payload.mode === "local") {
-    return decryptWithDataKey(payload, getLocalKey(), encryptionContext);
+    return decryptWithDataKey(envelope, getLocalKey(), encryptionContext);
   }
 
-  if (getKmsMode() !== "aws" || !payload.encryptedDataKey) {
+  if (
+    getKmsMode() !== "aws" ||
+    typeof payload.encryptedDataKey !== "string" ||
+    !payload.encryptedDataKey
+  ) {
     throw new Error("AWS_KMS_KEY_ID_REQUIRED_TO_DECRYPT_PAYLOAD");
   }
+  const ciphertextBlob = decodeStrictBase64(payload.encryptedDataKey);
   const decrypted = await getKmsClient().send(new DecryptCommand({
     KeyId: payload.keyId || process.env.AWS_KMS_KEY_ID.trim(),
-    CiphertextBlob: Buffer.from(payload.encryptedDataKey, "base64"),
+    CiphertextBlob: ciphertextBlob,
     EncryptionContext: encryptionContext
   }));
   if (!decrypted.Plaintext) {
@@ -151,7 +195,7 @@ export async function decrypt(payload, context = {}) {
 
   const dataKey = Buffer.from(decrypted.Plaintext);
   try {
-    return decryptWithDataKey(payload, dataKey, encryptionContext);
+    return decryptWithDataKey(envelope, dataKey, encryptionContext);
   } finally {
     dataKey.fill(0);
     decrypted.Plaintext.fill(0);
