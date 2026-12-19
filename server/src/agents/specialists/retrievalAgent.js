@@ -40,6 +40,30 @@ Always cite your sources by file_name. A document whose filename was explicitly 
 requested is relevant context; inspect its contents before saying that no relevant \
 document was found.`;
 
+function normalizeSteps(steps) {
+  if (!Array.isArray(steps)) return [];
+  return steps
+    .map((step) => (typeof step === 'string' ? step.trim() : ''))
+    .filter(Boolean);
+}
+
+export function buildRetrievalMessages(userQuery, contextString, steps = []) {
+  const cleanedSteps = normalizeSteps(steps);
+  const stepsBlock =
+    cleanedSteps.length > 0
+      ? `Planned execution steps:\n${cleanedSteps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}\n\n`
+      : '';
+
+  return [
+    new SystemMessage(SYSTEM_PROMPT),
+    new HumanMessage(
+      `Context from the Knowledge Vault:\n\n${contextString}\n\n` +
+      stepsBlock +
+      `User question: ${userQuery}`
+    ),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // LangChain Tool: vector_vault_search
 // ---------------------------------------------------------------------------
@@ -127,6 +151,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     userId = null,
     sessionId = null,
     limit = MAX_RETRIEVAL_CHUNKS,
+    steps = [],
     signal = null
   } = options;
   const effectiveSignal = signal ?? getActiveAbortSignal();
@@ -182,19 +207,14 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   }
 
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
-  const messages = [
-    new SystemMessage(SYSTEM_PROMPT),
-    new HumanMessage(
-      `Context from the Knowledge Vault:\n\n${contextString}\n\n` +
-      `User question: ${userQuery}`
-    ),
-  ];
+  const messages = buildRetrievalMessages(userQuery, contextString, steps);
 
   const {
     content: answer,
     usageResponse,
     provider,
     modelName,
+    tier,
     latencyMs,
     ttftMs
   } = await executeModelWithFailover({
@@ -210,6 +230,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
       response: usageResponse,
       provider,
       modelName,
+      tier,
       userId,
       sessionId,
       agentId: "retrieval",

@@ -18,6 +18,33 @@ Because the actions you recommend carry significant operational, financial, or s
 you formulate precise multi-step execution plans and explicitly escalate high-risk operational steps \
 for premium model reasoning and human authorization.`;
 
+const DEFAULT_ARCHITECT_STEPS = [
+  'Perform architectural boundary analysis',
+  'Validate failover and zero-downtime constraints',
+  'Audit database migration safety and security policies',
+  'Request premium-model escalation for critical deployment'
+];
+
+function normalizeSteps(steps) {
+  if (!Array.isArray(steps)) return [];
+  return steps
+    .map((step) => (typeof step === 'string' ? step.trim() : ''))
+    .filter(Boolean);
+}
+
+export function buildArchitectMessages(prompt, steps = []) {
+  const cleanedSteps = normalizeSteps(steps);
+  const stepsBlock =
+    cleanedSteps.length > 0
+      ? `\n\nPlanned execution steps:\n${cleanedSteps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
+      : '';
+
+  return [
+    new SystemMessage(SYSTEM_PROMPT),
+    new HumanMessage(`Architecture Task Analysis:\n\n${prompt}${stepsBlock}`)
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // LangChain Tool: architecture_audit_tool
 // ---------------------------------------------------------------------------
@@ -59,16 +86,15 @@ export async function invokeArchitectAgent(prompt, options = {}) {
   const effectiveSignal = options.signal ?? getActiveAbortSignal();
   effectiveSignal?.throwIfAborted();
 
-  const messages = [
-    new SystemMessage(SYSTEM_PROMPT),
-    new HumanMessage(`Architecture Task Analysis:\n\n${prompt}`)
-  ];
+  const cleanedSteps = normalizeSteps(options.steps);
+  const messages = buildArchitectMessages(prompt, cleanedSteps);
 
   const {
     content: answer,
     usageResponse,
     provider,
     modelName,
+    tier,
     latencyMs,
     ttftMs
   } = await executeModelWithFailover({
@@ -84,6 +110,7 @@ export async function invokeArchitectAgent(prompt, options = {}) {
       response: usageResponse,
       provider,
       modelName,
+      tier,
       userId: options.userId,
       sessionId: options.taskId,
       agentId: "architect",
@@ -96,12 +123,7 @@ export async function invokeArchitectAgent(prompt, options = {}) {
     specialist: 'architect',
     answer,
     riskLevel: 'HIGH',
-    steps: [
-      'Perform architectural boundary analysis',
-      'Validate failover and zero-downtime constraints',
-      'Audit database migration safety and security policies',
-      'Request premium-model escalation for critical deployment'
-    ]
+    steps: cleanedSteps.length > 0 ? cleanedSteps : [...DEFAULT_ARCHITECT_STEPS]
   };
 }
 
