@@ -74,8 +74,8 @@ app.use('/api/chat', verifyToken, streamRouter);
 app.use('/api/telemetry', verifyToken, telemetryRouter);
 
 
-// WCM-29: Key Ring API (verify internal auth in Batch 2 before changing mount)
-app.use('/api/keys', keyRingRouter);
+// WCM-29 / WCM-73: JWT-protected Key Ring API (defense-in-depth with router-level auth)
+app.use('/api/keys', verifyToken, keyRingRouter);
 
 // WCM-45: Live Knowledge Vault Ingestion Pipeline
 app.use('/api/vault', verifyToken, vaultRouter);
