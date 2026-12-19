@@ -173,6 +173,7 @@ async function specialistNode(state) {
       ttftMs
     } = await executeModelWithFailover({
       userId: state.userId,
+      tier: state.targetModel,
       execute: async ({ model }) => collectModelStream(model, messages)
     });
 
@@ -211,7 +212,8 @@ async function specialistNode(state) {
 async function retrievalSpecialistNode(state) {
   const result = await invokeRetrievalAgent(state.prompt, {
     userId: state.userId,
-    sessionId: state.taskId
+    sessionId: state.taskId,
+    targetModel: state.targetModel
   });
   const output = result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`;
   return {
@@ -230,7 +232,8 @@ async function retrievalSpecialistNode(state) {
 async function architectSpecialistNode(state) {
   const result = await invokeArchitectAgent(state.prompt, {
     taskId: state.taskId,
-    userId: state.userId
+    userId: state.userId,
+    targetModel: state.targetModel
   });
   const output = result.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${state.prompt}`;
   return {

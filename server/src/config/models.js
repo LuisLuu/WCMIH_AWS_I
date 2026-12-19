@@ -14,6 +14,33 @@ export const LIVE_PROVIDER_MODELS = Object.freeze({
   gemini: "gemini-3.5-flash-lite"
 });
 
+export const PREMIUM_PROVIDER_MODELS = Object.freeze({
+  groq: "openai/gpt-oss-120b",
+  openrouter: "google/gemini-2.5-flash",
+  gemini: "gemini-3-flash-preview"
+});
+
+const PREMIUM_MODEL_ENV = Object.freeze({
+  groq: "GROQ_PREMIUM_MODEL",
+  openrouter: "OPENROUTER_PREMIUM_MODEL",
+  gemini: "GEMINI_PREMIUM_MODEL"
+});
+
+export function normalizeModelTier(targetModel) {
+  return String(targetModel || "").trim().toLowerCase() === "premium"
+    ? "premium"
+    : "free";
+}
+
+export function resolveProviderModelName(providerName, tier = "free") {
+  const key = String(providerName || "").trim().toLowerCase();
+  if (normalizeModelTier(tier) === "premium") {
+    const envOverride = process.env[PREMIUM_MODEL_ENV[key]]?.trim();
+    return envOverride || PREMIUM_PROVIDER_MODELS[key] || LIVE_PROVIDER_MODELS[key];
+  }
+  return LIVE_PROVIDER_MODELS[key];
+}
+
 const PROVIDER_ENV_ALIASES = Object.freeze({
   gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI"],
   groq: ["GROQ_API_KEY", "GROQ"],
@@ -29,9 +56,8 @@ const PROVIDER_KEY_ALIASES = Object.freeze({
 const PROVIDERS = [
   {
     name: "groq",
-    model: LIVE_PROVIDER_MODELS.groq,
-    create: (apiKey) => new ChatOpenAI({
-      model: LIVE_PROVIDER_MODELS.groq,
+    create: (apiKey, modelName) => new ChatOpenAI({
+      model: modelName,
       apiKey,
       streamUsage: true,
       configuration: {
@@ -44,9 +70,8 @@ const PROVIDERS = [
   },
   {
     name: "openrouter",
-    model: LIVE_PROVIDER_MODELS.openrouter,
-    create: (apiKey) => new ChatOpenAI({
-      model: LIVE_PROVIDER_MODELS.openrouter,
+    create: (apiKey, modelName) => new ChatOpenAI({
+      model: modelName,
       apiKey,
       streamUsage: true,
       configuration: {
@@ -59,14 +84,14 @@ const PROVIDERS = [
   },
   {
     name: "gemini",
-    model: LIVE_PROVIDER_MODELS.gemini,
-    create: (apiKey) => new ChatGoogleGenerativeAI({
-      model: LIVE_PROVIDER_MODELS.gemini,
+    create: (apiKey, modelName) => new ChatGoogleGenerativeAI({
+      model: modelName,
       apiKey,
       maxRetries: 0
     })
   }
 ];
+
 // WCM-62: Request-scoped manual provider preference.
 const providerPreferenceContext = new AsyncLocalStorage();
 
@@ -113,11 +138,13 @@ export function getSystemApiKey(provider) {
   return undefined;
 }
 
-async function getConfiguredModels(userId) {
+async function getConfiguredModels(userId, tier = "free") {
+  const resolvedTier = normalizeModelTier(tier);
   const byokModels = [];
   const systemModels = [];
 
   for (const provider of PROVIDERS) {
+    const modelName = resolveProviderModelName(provider.name, resolvedTier);
     const aliases = getProviderAliases(provider.name);
     let userApiKey = null;
     if (userId) {
@@ -130,8 +157,9 @@ async function getConfiguredModels(userId) {
     if (userApiKey) {
       byokModels.push({
         provider: provider.name,
-        modelName: provider.model,
-        model: provider.create(userApiKey)
+        modelName,
+        tier: resolvedTier,
+        model: provider.create(userApiKey, modelName)
       });
     }
 
@@ -139,8 +167,9 @@ async function getConfiguredModels(userId) {
     if (systemApiKey) {
       systemModels.push({
         provider: provider.name,
-        modelName: provider.model,
-        model: provider.create(systemApiKey)
+        modelName,
+        tier: resolvedTier,
+        model: provider.create(systemApiKey, modelName)
       });
     }
   }
@@ -150,7 +179,7 @@ async function getConfiguredModels(userId) {
     throw new Error("NO_AI_PROVIDER_CONFIGURED");
   }
 
-   return prioritizeProviders(
+  return prioritizeProviders(
     configured,
     providerPreferenceContext.getStore()
   );
@@ -232,19 +261,22 @@ export async function collectModelStream(model, messages) {
 
 export async function executeModelWithFailover({
   userId,
+  tier = "free",
   execute
 }) {
   if (typeof execute !== "function") {
     throw new Error("INVALID_MODEL_EXECUTION");
   }
 
+  const resolvedTier = normalizeModelTier(tier);
   const configured = process.env.MOCK_AGENTS === "true"
     ? [{
         provider: "mock",
         modelName: "mock-model",
+        tier: resolvedTier,
         model: new MockDriver({})
       }]
-    : await getConfiguredModels(userId);
+    : await getConfiguredModels(userId, resolvedTier);
 
   const { provider, value } = await executeWithProviderFailover({
     providers: configured,
@@ -266,7 +298,8 @@ export async function executeModelWithFailover({
   return {
     ...value,
     provider: provider.provider,
-    modelName: provider.modelName
+    modelName: provider.modelName,
+    tier: provider.tier ?? resolvedTier
   };
 }
 
@@ -298,7 +331,11 @@ export async function recordProviderUsage({
   ) {
     actualProvider = providerHint.toLowerCase();
   } else if (typeof responseModel === "string") {
-    if (/^openai\/gpt-oss-20b$/i.test(responseModel)) {
+    const groqModels = new Set([
+      resolveProviderModelName("groq", "free").toLowerCase(),
+      resolveProviderModelName("groq", "premium").toLowerCase()
+    ]);
+    if (groqModels.has(responseModel.toLowerCase())) {
       actualProvider = "groq";
     } else if (
       responseModel.includes("/") ||
@@ -386,16 +423,17 @@ class MockDriver extends SimpleChatModel {
   }
 }
 
-export async function getModelAdapter({ userId } = {}) {
+export async function getModelAdapter({ userId, tier = "free" } = {}) {
   if (process.env.MOCK_AGENTS === "true") {
     return {
       model: new MockDriver({}),
       provider: "mock",
-      modelName: "mock-model"
+      modelName: "mock-model",
+      tier: normalizeModelTier(tier)
     };
   }
 
-  return (await getConfiguredModels(userId))[0];
+  return (await getConfiguredModels(userId, tier))[0];
 }
 
 export async function getSupervisorModel({ userId } = {}) {

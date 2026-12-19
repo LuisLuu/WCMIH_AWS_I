@@ -192,6 +192,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     ttftMs
   } = await executeModelWithFailover({
     userId,
+    tier: options.targetModel,
     execute: async ({ model }) => collectModelStream(model, messages)
   });
   if (userId && provider !== "mock") {
