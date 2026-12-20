@@ -11,12 +11,62 @@ import {
 
 const SPECIALIST_LABELS = {
   general: 'General',
+  specialist: 'Assistant',
+  assistant: 'Assistant',
   coding: 'Coding',
   database: 'Database',
   retrieval: 'Retrieval',
   infrastructure: 'Infrastructure',
   architect: 'Architect',
 };
+
+function isSupervisorSpan(span) {
+  return String(span?.agent || '').trim().toLowerCase() === 'supervisor';
+}
+
+export function formatModelLabel(span) {
+  if (!span || typeof span !== 'object') return null;
+  const provider = typeof span.provider === 'string' ? span.provider.trim() : '';
+  const modelName = typeof span.modelName === 'string' ? span.modelName.trim() : '';
+  if (provider && modelName) return `${provider} · ${modelName}`;
+  return modelName || provider || null;
+}
+
+function getNonSupervisorSpans(modelSpans) {
+  if (!Array.isArray(modelSpans)) return [];
+  return modelSpans.filter((span) => span && typeof span === 'object' && !isSupervisorSpan(span));
+}
+
+function resolveSubtaskModelLabel(index, nonSupervisorSpans) {
+  if (!Array.isArray(nonSupervisorSpans) || nonSupervisorSpans.length === 0) return null;
+  const matched =
+    nonSupervisorSpans.find(
+      (span) => span.subtaskIndex === index || span.index === index
+    ) ?? nonSupervisorSpans[index];
+  return formatModelLabel(matched);
+}
+
+function resolveCardModelLabel(modelSpan, nonSupervisorSpans, hasMultiSubtasks) {
+  if (hasMultiSubtasks) {
+    if (nonSupervisorSpans.length > 0) {
+      const uniqueLabels = [
+        ...new Set(nonSupervisorSpans.map(formatModelLabel).filter(Boolean)),
+      ];
+      return uniqueLabels.length === 1 ? uniqueLabels[0] : null;
+    }
+    return modelSpan && !isSupervisorSpan(modelSpan) ? formatModelLabel(modelSpan) : null;
+  }
+
+  if (modelSpan && !isSupervisorSpan(modelSpan)) {
+    const label = formatModelLabel(modelSpan);
+    if (label) return label;
+  }
+  if (nonSupervisorSpans.length > 0) {
+    const label = formatModelLabel(nonSupervisorSpans[nonSupervisorSpans.length - 1]);
+    if (label) return label;
+  }
+  return formatModelLabel(modelSpan);
+}
 
 export function formatSpecialistLabel(specialist) {
   if (typeof specialist !== 'string' || !specialist.trim()) {
@@ -166,7 +216,7 @@ export function resolveEffectiveTier(decision) {
 
   if (hitl === 'REJECT') {
     return {
-      label: 'Rejected',
+      label: 'You declined',
       tone: 'rejected',
       isDowngraded: false,
       isRejected: true,
@@ -175,7 +225,7 @@ export function resolveEffectiveTier(decision) {
 
   if (hitl === 'DOWNGRADE') {
     return {
-      label: 'Downgraded → Free',
+      label: 'Ran on free model instead',
       tone: 'downgraded',
       isDowngraded: true,
       isRejected: false,
@@ -207,7 +257,7 @@ export function resolveEffectiveTier(decision) {
 
     if (hasPremium) {
       return {
-        label: 'Premium',
+        label: 'Higher-quality model',
         tone: 'premium',
         isDowngraded: false,
         isRejected: false,
@@ -215,7 +265,7 @@ export function resolveEffectiveTier(decision) {
     }
 
     return {
-      label: 'Free',
+      label: 'Free model',
       tone: 'free',
       isDowngraded: false,
       isRejected: false,
@@ -224,7 +274,7 @@ export function resolveEffectiveTier(decision) {
 
   if (fallbackTier === 'premium') {
     return {
-      label: 'Premium',
+      label: 'Higher-quality model',
       tone: 'premium',
       isDowngraded: false,
       isRejected: false,
@@ -232,7 +282,7 @@ export function resolveEffectiveTier(decision) {
   }
 
   return {
-    label: 'Free',
+    label: 'Free model',
     tone: 'free',
     isDowngraded: false,
     isRejected: false,
@@ -288,6 +338,8 @@ const TIER_PILL_CLASSES = {
 export default function OrchestratorDecisionCard({
   decision: rawDecision,
   subtaskResults,
+  modelSpan,
+  modelSpans,
   isStreaming = false,
   defaultExpanded = false,
 }) {
@@ -297,6 +349,7 @@ export default function OrchestratorDecisionCard({
   if (!decision) return null;
 
   const isEscalate = decision.mode === 'ESCALATE';
+  const modeLabel = isEscalate ? 'Stronger model requested' : 'Answered directly';
   const specialists = getAppointedSpecialists(decision);
   const tierInfo = resolveEffectiveTier(decision);
   const hasMultiSubtasks = decision.subtasks.length > 1;
@@ -305,6 +358,11 @@ export default function OrchestratorDecisionCard({
   const fallbackSubtaskTier =
     decision.targetModel || (isEscalate ? 'premium' : 'free');
 
+  const nonSupervisorSpans = getNonSupervisorSpans(modelSpans);
+  const headerModelLabel = !tierInfo.isRejected
+    ? resolveCardModelLabel(modelSpan, nonSupervisorSpans, hasMultiSubtasks)
+    : null;
+
   const completedSubtaskCount = hasMultiSubtasks
     ? decision.subtasks.reduce(
         (count, _, idx) =>
@@ -312,6 +370,61 @@ export default function OrchestratorDecisionCard({
         0
       )
     : 0;
+
+  const headerPills = (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C607B] dark:text-[#B9BFE0]">
+        {isStreaming ? (
+          <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
+        ) : (
+          <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#6F68C4] dark:text-[#A9A2F0]" />
+        )}
+      </span>
+
+      <span
+        className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${
+          isEscalate
+            ? 'border-[#F1CD86] bg-[#FFF3D6] text-[#8A5F16] dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200'
+            : 'border-[#C9DCF9] bg-[#E8F1FD] text-[#284D85] dark:border-sky-400/35 dark:bg-sky-500/15 dark:text-sky-200'
+        }`}
+      >
+        {modeLabel}
+      </span>
+
+      {specialists.map((sp) => (
+        <span
+          key={sp}
+          className="rounded-md border border-[#DFDAEE] bg-white px-1.5 py-0.5 text-[11px] font-semibold text-[#4C479E] dark:border-white/10 dark:bg-[#272B40] dark:text-[#C8CEEC]"
+        >
+          {formatSpecialistLabel(sp)}
+        </span>
+      ))}
+
+      <span
+        className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${
+          TIER_PILL_CLASSES[tierInfo.tone] || TIER_PILL_CLASSES.free
+        }`}
+      >
+        {tierInfo.label}
+      </span>
+
+      {headerModelLabel && (
+        <span
+          className="max-w-[220px] truncate rounded-md border border-[#E5E2F0] bg-white/75 px-1.5 py-0.5 text-[10px] font-medium text-[#666A86] dark:border-white/10 dark:bg-white/5 dark:text-[#9CA3C4]"
+          title={headerModelLabel}
+        >
+          {headerModelLabel}
+        </span>
+      )}
+
+      {hasMultiSubtasks && (
+        <span className="inline-flex items-center gap-1 rounded-md border border-[#DFDCEB] bg-white/80 px-1.5 py-0.5 text-[11px] font-semibold text-[#5C607B] dark:border-white/10 dark:bg-white/5 dark:text-[#B9BFE0]">
+          <Layers className="h-3 w-3 shrink-0 text-[#7B74D6] dark:text-[#A9A2F0]" />
+          <span>{decision.subtasks.length} steps</span>
+        </span>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -325,52 +438,10 @@ export default function OrchestratorDecisionCard({
           aria-expanded={expanded}
           className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#F1EEF9] dark:hover:bg-[#272B40]"
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C607B] dark:text-[#B9BFE0]">
-              {isStreaming ? (
-                <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
-              ) : (
-                <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#6F68C4] dark:text-[#A9A2F0]" />
-              )}
-            </span>
-
-            <span
-              className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wide ${
-                isEscalate
-                  ? 'border-[#F1CD86] bg-[#FFF3D6] text-[#8A5F16] dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200'
-                  : 'border-[#C9DCF9] bg-[#E8F1FD] text-[#284D85] dark:border-sky-400/35 dark:bg-sky-500/15 dark:text-sky-200'
-              }`}
-            >
-              {decision.mode}
-            </span>
-
-            {specialists.map((sp) => (
-              <span
-                key={sp}
-                className="rounded-md border border-[#DFDAEE] bg-white px-1.5 py-0.5 text-[11px] font-semibold text-[#4C479E] dark:border-white/10 dark:bg-[#272B40] dark:text-[#C8CEEC]"
-              >
-                {formatSpecialistLabel(sp)}
-              </span>
-            ))}
-
-            <span
-              className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${
-                TIER_PILL_CLASSES[tierInfo.tone] || TIER_PILL_CLASSES.free
-              }`}
-            >
-              {tierInfo.label}
-            </span>
-
-            {hasMultiSubtasks && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-[#DFDCEB] bg-white/80 px-1.5 py-0.5 text-[11px] font-semibold text-[#5C607B] dark:border-white/10 dark:bg-white/5 dark:text-[#B9BFE0]">
-                <Layers className="h-3 w-3 shrink-0 text-[#7B74D6] dark:text-[#A9A2F0]" />
-                <span>{decision.subtasks.length} subtasks</span>
-              </span>
-            )}
-          </div>
+          {headerPills}
 
           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#6E728E] dark:text-[#A6ACCB]">
-            <span className="hidden sm:inline">{expanded ? 'Hide' : 'Inspect'}</span>
+            <span>{expanded ? 'Hide details' : 'Why this model?'}</span>
             {expanded ? (
               <ChevronUp className="h-3.5 w-3.5" />
             ) : (
@@ -379,42 +450,7 @@ export default function OrchestratorDecisionCard({
           </span>
         </button>
       ) : (
-        <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C607B] dark:text-[#B9BFE0]">
-            {isStreaming ? (
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
-            ) : (
-              <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#6F68C4] dark:text-[#A9A2F0]" />
-            )}
-          </span>
-
-          <span
-            className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wide ${
-              isEscalate
-                ? 'border-[#F1CD86] bg-[#FFF3D6] text-[#8A5F16] dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200'
-                : 'border-[#C9DCF9] bg-[#E8F1FD] text-[#284D85] dark:border-sky-400/35 dark:bg-sky-500/15 dark:text-sky-200'
-            }`}
-          >
-            {decision.mode}
-          </span>
-
-          {specialists.map((sp) => (
-            <span
-              key={sp}
-              className="rounded-md border border-[#DFDAEE] bg-white px-1.5 py-0.5 text-[11px] font-semibold text-[#4C479E] dark:border-white/10 dark:bg-[#272B40] dark:text-[#C8CEEC]"
-            >
-              {formatSpecialistLabel(sp)}
-            </span>
-          ))}
-
-          <span
-            className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${
-              TIER_PILL_CLASSES[tierInfo.tone] || TIER_PILL_CLASSES.free
-            }`}
-          >
-            {tierInfo.label}
-          </span>
-        </div>
+        <div className="px-3 py-2">{headerPills}</div>
       )}
 
       {expanded && hasExpandableBody && (
@@ -422,7 +458,7 @@ export default function OrchestratorDecisionCard({
           {decision.rationale && (
             <div>
               <div className="mb-1 text-[10px] font-bold tracking-wider text-[#6E728E] uppercase dark:text-[#98A0C4]">
-                Why this route
+                Why this model
               </div>
               <p className="leading-relaxed text-[#2F3349] dark:text-[#E2E6F7]">
                 {decision.rationale}
@@ -435,7 +471,7 @@ export default function OrchestratorDecisionCard({
               <div className="mb-1.5 flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-[#6E728E] uppercase dark:text-[#98A0C4]">
                   <ListChecks className="h-3.5 w-3.5 text-[#6F68C4] dark:text-[#A9A2F0]" />
-                  <span>Subtask Breakdown</span>
+                  <span>What I&apos;ll do</span>
                 </span>
                 {Array.isArray(subtaskResults) && subtaskResults.length > 0 && (
                   <span className="text-[11px] font-semibold text-[#286B5B] dark:text-emerald-300">
@@ -452,6 +488,9 @@ export default function OrchestratorDecisionCard({
                     fallbackSubtaskTier
                   );
                   const resultStatus = getSubtaskResultStatus(idx, subtaskResults);
+                  const subtaskModelLabel = !tierInfo.isRejected
+                    ? resolveSubtaskModelLabel(idx, nonSupervisorSpans)
+                    : null;
 
                   return (
                     <li
@@ -478,18 +517,26 @@ export default function OrchestratorDecisionCard({
                               : TIER_PILL_CLASSES.free
                           }`}
                         >
-                          {effectiveTier === 'premium' ? 'Premium' : 'Free'}
+                          {effectiveTier === 'premium' ? 'Higher-quality model' : 'Free model'}
                         </span>
+                        {subtaskModelLabel && (
+                          <span
+                            className="max-w-[180px] truncate rounded-md border border-[#E5E2F0] bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-[#666A86] dark:border-white/10 dark:bg-white/5 dark:text-[#9CA3C4]"
+                            title={subtaskModelLabel}
+                          >
+                            {subtaskModelLabel}
+                          </span>
+                        )}
                         {resultStatus === 'completed' && (
                           <CheckCircle2
                             className="h-3.5 w-3.5 shrink-0 text-[#2E7D67] dark:text-[#65D6AD]"
-                            title="Subtask completed"
+                            title="Step completed"
                           />
                         )}
                         {resultStatus === 'error' && (
                           <AlertCircle
                             className="h-3.5 w-3.5 shrink-0 text-[#B84752] dark:text-rose-400"
-                            title="Subtask failed"
+                            title="Step failed"
                           />
                         )}
                       </div>
@@ -503,7 +550,7 @@ export default function OrchestratorDecisionCard({
           {hasSteps && (
             <div>
               <div className="mb-1 text-[10px] font-bold tracking-wider text-[#6E728E] uppercase dark:text-[#98A0C4]">
-                Planned Steps
+                What I&apos;ll do
               </div>
               <ol className="list-decimal space-y-1 pl-5 leading-relaxed text-[#3A3E59] marker:font-semibold marker:text-[#7B74D6] dark:text-[#D9DEF3]">
                 {decision.steps.map((step, idx) => (
