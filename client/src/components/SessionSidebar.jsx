@@ -16,11 +16,53 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useSessions } from '../context/SessionContext.jsx';
 
 const PRIMARY_NAV = [
-  { id: 'vault', label: 'Library', icon: Box },
+  { id: 'vault', label: 'Documents', icon: Box },
   { id: 'customize', label: 'Customize', icon: SlidersHorizontal },
   { id: 'quota', label: 'Monitoring', icon: Gauge },
-  { id: 'keys', label: 'APIs Keys', icon: KeyRound },
+  { id: 'keys', label: 'API Keys', icon: KeyRound },
 ];
+
+function formatSessionTimestamp(updatedAt) {
+  if (!updatedAt) return 'New chat';
+  const date = new Date(updatedAt);
+  if (Number.isNaN(date.getTime())) return 'New chat';
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const diffDays = Math.round((startOfToday - startOfDate) / 86400000);
+
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+}
+
+function formatDailyAllowance(limit) {
+  const numeric = Number(limit);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return {
+      short: 'Daily allowance',
+      full: 'Standard daily allowance',
+    };
+  }
+  const compact =
+    numeric >= 1_000_000
+      ? `${Number((numeric / 1_000_000).toFixed(1))}M`
+      : numeric >= 1_000
+        ? `${Math.round(numeric / 1_000)}k`
+        : `${numeric}`;
+
+  return {
+    short: `Daily limit: ${compact}`,
+    full: `Daily allowance: ${numeric.toLocaleString()} tokens/day`,
+  };
+}
 
 export default function SessionSidebar({
   collapsed,
@@ -43,6 +85,7 @@ export default function SessionSidebar({
   const [busyAction, setBusyAction] = useState(false);
 
   const initials = (user?.email || 'U').slice(0, 2).toUpperCase();
+  const dailyAllowance = formatDailyAllowance(user?.daily_token_limit);
 
   async function handleNewSession() {
     if (busyAction) return;
@@ -63,12 +106,8 @@ export default function SessionSidebar({
     onAfterNavigate?.();
   }
 
-  async function handleDeleteClick(e, sessionId) {
-    e.stopPropagation();
-    if (confirmDeleteId !== sessionId) {
-      setConfirmDeleteId(sessionId);
-      return;
-    }
+  async function handleConfirmDelete(sessionId) {
+    if (busyAction) return;
     setBusyAction(true);
     try {
       await deleteSession(sessionId);
@@ -112,7 +151,7 @@ export default function SessionSidebar({
         )}
       </div>
 
-      {/* Primary Wireframe Nav: Library, Customize, Monitoring, APIs Keys */}
+      {/* Primary Wireframe Nav: Documents, Customize, Monitoring, API Keys */}
       <nav className="space-y-1 border-b border-[#EFEBF7] p-2">
         {PRIMARY_NAV.map((item) => {
           const Icon = item.icon;
@@ -155,23 +194,23 @@ export default function SessionSidebar({
         )}
       </nav>
 
-      {/* Recents Section (Expanded View) */}
+      {/* Recent Chats Section (Expanded View) */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-2.5">
         {!collapsed && (
           <>
             <div className="mb-1.5 flex items-center justify-between px-2 text-[10px] font-bold uppercase tracking-[0.12em] text-[#8E92AB]">
-              <span>Recents</span>
+              <span>Recent chats</span>
               <span>{sessions.length}</span>
             </div>
 
             <div className="flex-1 space-y-1 overflow-y-auto pr-0.5">
               {loadingSessions && sessions.length === 0 && (
-                <div className="px-2 py-3 text-xs text-[#8E92AB]">Loading sessions...</div>
+                <div className="px-2 py-3 text-xs text-[#8E92AB]">Loading chats...</div>
               )}
 
               {!loadingSessions && sessions.length === 0 && (
                 <div className="rounded-xl border border-dashed border-[#E4E0F2] bg-[#FAF9FD] px-3 py-4 text-center text-[11px] text-[#7F849E]">
-                  No recent sessions yet.
+                  No recent chats yet.
                 </div>
               )}
 
@@ -182,62 +221,95 @@ export default function SessionSidebar({
                 return (
                   <div
                     key={session.id}
-                    onClick={() => handleSelectThread(session.id)}
-                    title={session.title}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') handleSelectThread(session.id);
-                    }}
-                    className={`group relative flex cursor-pointer items-start gap-2 rounded-xl px-2.5 py-2 text-xs transition-colors ${
-                      isActive
-                        ? 'bg-[#F0EDFB] text-[#2B2E45]'
-                        : 'text-[#5C607B] hover:bg-[#F7F5FC] hover:text-[#2B2E45]'
+                    className={`group rounded-xl px-2.5 py-2 text-xs transition-colors ${
+                      isConfirming
+                        ? 'border border-[#F3D2D6] bg-[#FFF8F8] text-[#2B2E45]'
+                        : isActive
+                          ? 'bg-[#F0EDFB] text-[#2B2E45]'
+                          : 'text-[#5C607B] hover:bg-[#F7F5FC] hover:text-[#2B2E45]'
                     }`}
                   >
-                    <div className="relative mt-0.5 shrink-0">
-                      <MessageSquare
-                        className={`h-3.5 w-3.5 ${
-                          isActive ? 'text-[#5A5FA8]' : 'text-[#969AB2]'
-                        }`}
-                      />
-                      {session.has_pending_action && (
-                        <span
-                          title="Awaiting human approval"
-                          className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#E69F24] ring-2 ring-white"
-                        />
+                    <div className="flex items-start gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectThread(session.id)}
+                        title={session.title}
+                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7B74D6]"
+                      >
+                        <div className="relative mt-0.5 shrink-0">
+                          <MessageSquare
+                            className={`h-3.5 w-3.5 ${
+                              isActive ? 'text-[#5A5FA8]' : 'text-[#969AB2]'
+                            }`}
+                          />
+                          {session.has_pending_action && (
+                            <span
+                              title="Awaiting human approval"
+                              className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#E69F24] ring-2 ring-white"
+                            />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-semibold leading-tight">
+                            {session.title}
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] text-[#8E92AB]">
+                            {session.has_pending_action
+                              ? 'Awaiting approval'
+                              : formatSessionTimestamp(session.updated_at)}
+                          </div>
+                        </div>
+                      </button>
+
+                      {!isConfirming && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(session.id)}
+                          title="Delete chat"
+                          aria-label={`Delete chat "${session.title}"`}
+                          className="shrink-0 cursor-pointer rounded-lg p-1 text-[#9A9EB5] opacity-65 transition-all hover:bg-[#FFF0F1] hover:text-[#C24755] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[#7B74D6] focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100 sm:opacity-45"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       )}
                     </div>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-semibold leading-tight">
-                        {session.title}
+                    {isConfirming && (
+                      <div
+                        role="group"
+                        aria-label={`Confirm deleting ${session.title}`}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setConfirmDeleteId(null);
+                          }
+                        }}
+                        className="mt-2 flex items-center justify-between gap-2 border-t border-[#F3D2D6] pt-2"
+                      >
+                        <span className="truncate text-[11px] font-medium text-[#8C3641]">
+                          Delete chat?
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="cursor-pointer rounded-md border border-[#DFDCEB] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#5C607B] transition-colors hover:bg-[#F3F1FC] hover:text-[#2B2E45] focus-visible:ring-2 focus-visible:ring-[#7B74D6] focus-visible:outline-none disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => handleConfirmDelete(session.id)}
+                            className="cursor-pointer rounded-md bg-[#C24755] px-2 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#A93946] focus-visible:ring-2 focus-visible:ring-[#C24755] focus-visible:outline-none disabled:opacity-50"
+                          >
+                            {busyAction ? '...' : 'Delete'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="mt-0.5 truncate text-[10px] text-[#8E92AB]">
-                        {session.has_pending_action
-                          ? 'Awaiting approval'
-                          : session.updated_at
-                            ? new Date(session.updated_at).toLocaleDateString()
-                            : 'Active thread'}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={(e) => handleDeleteClick(e, session.id)}
-                      onBlur={() => {
-                        if (isConfirming) setConfirmDeleteId(null);
-                      }}
-                      title={isConfirming ? 'Click again to delete' : 'Delete session'}
-                      aria-label={isConfirming ? 'Confirm delete session' : 'Delete session'}
-                      className={`shrink-0 cursor-pointer rounded-lg p-1 transition-all ${
-                        isConfirming
-                          ? 'bg-[#FFF0F1] px-1.5 text-[10px] font-semibold text-[#C24755] opacity-100'
-                          : 'text-[#9A9EB5] opacity-0 hover:bg-[#EFEBF7] hover:text-[#C24755] group-hover:opacity-100'
-                      }`}
-                    >
-                      {isConfirming ? 'Del?' : <Trash2 className="h-3.5 w-3.5" />}
-                    </button>
+                    )}
                   </div>
                 );
               })}
@@ -276,8 +348,11 @@ export default function SessionSidebar({
               <div className="truncate text-[11px] font-semibold text-[#2B2E45]">
                 {user?.email || 'User'}
               </div>
-              <div className="text-[10px] text-[#7D829C]">
-                {Number(user?.daily_token_limit || 0).toLocaleString()} tok/day
+              <div
+                title={dailyAllowance.full}
+                className="truncate text-[10px] text-[#7D829C]"
+              >
+                {dailyAllowance.short}
               </div>
             </div>
             <button
