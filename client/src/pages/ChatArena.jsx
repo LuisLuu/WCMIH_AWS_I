@@ -9,6 +9,7 @@ import {
   Layers,
   PanelRightClose,
   PanelRightOpen,
+  RefreshCw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -57,6 +58,44 @@ const MANUAL_PROVIDERS = [
   { value: 'groq', label: 'Groq' },
   { value: 'openrouter', label: 'OpenRouter' },
 ];
+
+function formatProviderDisplayName(provider) {
+  if (typeof provider !== 'string') return '';
+  const trimmed = provider.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  const match = MANUAL_PROVIDERS.find((p) => p.value === lower);
+  if (match) return match.label;
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+function formatFailoverNotice(failover) {
+  if (!failover || typeof failover !== 'object') {
+    return 'Switched providers automatically to keep your reply moving.';
+  }
+  const fromLabel = formatProviderDisplayName(
+    failover.fromProvider ?? failover.failedProvider ?? failover.provider
+  );
+  const toLabel = formatProviderDisplayName(failover.toProvider);
+  if (fromLabel && toLabel) {
+    return `Switched from ${fromLabel} to ${toLabel} automatically to keep your reply moving.`;
+  }
+  if (toLabel) {
+    return `Switched to ${toLabel} automatically to keep your reply moving.`;
+  }
+  if (fromLabel) {
+    return `Switched away from ${fromLabel} automatically to keep your reply moving.`;
+  }
+  return 'Switched providers automatically to keep your reply moving.';
+}
+
+function extractMessageFailovers(msg) {
+  const meta = msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : null;
+  if (!Array.isArray(meta?.failovers) || meta.failovers.length === 0) {
+    return [];
+  }
+  return meta.failovers.filter((item) => item && typeof item === 'object');
+}
 
 function formatDecisionLabel(decision) {
   const upper = typeof decision === 'string' ? decision.trim().toUpperCase() : '';
@@ -189,6 +228,7 @@ function buildResolvedOrchestratorDecision(data, resolvedApproval, decision) {
 
 export default function ChatArena({
   progressionStyle = 'terminal',
+  routingPreference = 'balanced',
   onUsageUpdated,
   onOpenLibrary,
 }) {
@@ -210,6 +250,7 @@ export default function ChatArena({
   const [status, setStatus] = useState('idle');
   const [streamingText, setStreamingText] = useState('');
   const [streamingDecision, setStreamingDecision] = useState(null);
+  const [streamingFailovers, setStreamingFailovers] = useState([]);
   const [turnTraces, setTurnTraces] = useState([]);
   const [paneOpen, setPaneOpen] = useState(true);
   const [chatWidthPct, setChatWidthPct] = useState(60);
@@ -234,6 +275,7 @@ export default function ChatArena({
     }
     setStreamingText('');
     setStreamingDecision(null);
+    setStreamingFailovers([]);
     setTurnTraces([]);
     setError('');
     setStatus(pendingApproval ? 'awaiting_approval' : 'idle');
@@ -253,7 +295,7 @@ export default function ChatArena({
     if (!hasPendingApproval) {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, streamingText, streamingDecision, hasPendingApproval]);
+  }, [messages, streamingText, streamingDecision, streamingFailovers, hasPendingApproval]);
 
   useEffect(() => {
     if (hasPendingApproval) {
@@ -323,6 +365,7 @@ export default function ChatArena({
     setError('');
     setStreamingText('');
     setStreamingDecision(null);
+    setStreamingFailovers([]);
     setStatus('streaming');
     setPaneOpen(true);
 
@@ -367,6 +410,7 @@ export default function ChatArena({
     let liveOrchestratorDecision = null;
     let liveSubtaskResults = null;
     const liveModelSpans = [];
+    const liveFailovers = [];
 
     try {
       const response = await streamChat({
@@ -374,6 +418,7 @@ export default function ChatArena({
         sessionId: activeSessionId || undefined,
         preferredProvider:
           routingMode === 'manual' ? preferredProvider : undefined,
+        routingPreference,
         signal: task.controller.signal,
       });
 
@@ -491,13 +536,21 @@ export default function ChatArena({
             accumulated = '';
             assistantAgent = 'specialist';
             setStreamingText('');
+            const failoverRecord = {
+              fromProvider: data?.fromProvider || data?.failedProvider || data?.provider || null,
+              toProvider: data?.toProvider || null,
+              reason: data?.reason || data?.code || null,
+              timestamp: data?.timestamp || new Date().toISOString(),
+            };
+            liveFailovers.push(failoverRecord);
+            setStreamingFailovers([...liveFailovers]);
             updateTurn(turnId, (turn) => ({
               ...turn,
               failovers: turn.failovers + 1,
               entries: [
                 ...turn.entries,
                 {
-                  timestamp: new Date().toISOString(),
+                  timestamp: failoverRecord.timestamp,
                   kind: 'FAIL',
                   title: `Failover: ${data.fromProvider || data.provider || 'provider'} → ${
                     data.toProvider || 'next'
@@ -539,6 +592,7 @@ export default function ChatArena({
                     : [],
             };
             setStreamingDecision(null);
+            setStreamingFailovers([]);
             setPendingApproval(enrichedApproval);
             setStatus('awaiting_approval');
             updateTurn(turnId, (turn) => ({
@@ -555,6 +609,7 @@ export default function ChatArena({
             if (data.status === 'awaiting_approval') {
               setStatus('awaiting_approval');
               setStreamingDecision(null);
+              setStreamingFailovers([]);
             } else {
               setStatus('completed');
               updateTurn(turnId, (turn) => ({
@@ -583,6 +638,12 @@ export default function ChatArena({
                       .find((s) => String(s?.agent || '').trim().toLowerCase() !== 'supervisor') ||
                     finalModelSpans[finalModelSpans.length - 1]
                   : null);
+              const finalFailovers =
+                Array.isArray(data.failovers) && data.failovers.length > 0
+                  ? data.failovers
+                  : liveFailovers.length > 0
+                    ? [...liveFailovers]
+                    : null;
               if (accumulated.trim()) {
                 setMessages((prev) => [
                   ...prev,
@@ -594,12 +655,14 @@ export default function ChatArena({
                     ...(finalDecision ||
                     finalModelSpan ||
                     finalModelSpans ||
+                    finalFailovers ||
                     (Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0)
                       ? {
                           metadata: {
                             ...(finalDecision ? { orchestratorDecision: finalDecision } : {}),
                             ...(finalModelSpan ? { modelSpan: finalModelSpan } : {}),
                             ...(finalModelSpans ? { modelSpans: finalModelSpans } : {}),
+                            ...(finalFailovers ? { failovers: finalFailovers } : {}),
                             ...(Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0
                               ? { subtaskResults: finalSubtaskResults }
                               : {}),
@@ -612,6 +675,7 @@ export default function ChatArena({
                 setStreamingText('');
               }
               setStreamingDecision(null);
+              setStreamingFailovers([]);
               refreshSessions();
               onUsageUpdated?.();
             }
@@ -621,6 +685,7 @@ export default function ChatArena({
             terminalEvent = true;
             setStatus('cancelled');
             setStreamingDecision(null);
+            setStreamingFailovers([]);
             updateTurn(turnId, (turn) => ({
               ...turn,
               status: 'cancelled',
@@ -632,6 +697,7 @@ export default function ChatArena({
             terminalEvent = true;
             setStatus('error');
             setStreamingDecision(null);
+            setStreamingFailovers([]);
             const msg = data.message || data.code || 'Stream failed.';
             setError(msg);
             if (
@@ -660,6 +726,7 @@ export default function ChatArena({
 
       if (!terminalEvent) {
         setStreamingDecision(null);
+        setStreamingFailovers([]);
         if (task.stopRequested) {
           setStatus('cancelled');
         } else {
@@ -669,6 +736,7 @@ export default function ChatArena({
       }
     } catch (err) {
       setStreamingDecision(null);
+      setStreamingFailovers([]);
       if (task.stopRequested || err.name === 'AbortError') {
         setStatus('cancelled');
       } else {
@@ -1172,6 +1240,7 @@ export default function ChatArena({
 
                   const msgDecision = extractMessageDecision(msg);
                   const msgSubtaskResults = extractMessageSubtaskResults(msg);
+                  const msgFailovers = extractMessageFailovers(msg);
 
                   return (
                     <div key={msg.id} className="flex justify-start">
@@ -1193,6 +1262,20 @@ export default function ChatArena({
                             defaultExpanded={false}
                           />
                         )}
+                        {msgFailovers.length > 0 && (
+                          <div className="flex flex-col gap-1">
+                            {msgFailovers.map((failover, idx) => (
+                              <div
+                                key={failover.timestamp ? `${failover.timestamp}-${idx}` : idx}
+                                role="status"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE5FA] bg-[#F3F7FF] px-3 py-1.5 text-[11px] font-medium text-[#355389]"
+                              >
+                                <RefreshCw className="h-3 w-3 shrink-0 text-[#4D77C7]" />
+                                <span>{formatFailoverNotice(failover)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         <div className="max-w-full rounded-2xl rounded-bl-md border border-[#E9E6F4] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
                           <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
                             <span className="rounded-md bg-[#F3F1FC] px-2 py-0.5">
@@ -1211,7 +1294,10 @@ export default function ChatArena({
                   );
                 })}
 
-                {(streamingText || (streamingDecision && !pendingApproval) || busy) && (
+                {(streamingText ||
+                  (streamingDecision && !pendingApproval) ||
+                  streamingFailovers.length > 0 ||
+                  busy) && (
                   <div className="flex justify-start">
                     <div className="flex w-full max-w-[88%] flex-col items-start gap-1.5">
                       {streamingDecision && !pendingApproval && (
@@ -1220,6 +1306,20 @@ export default function ChatArena({
                           isStreaming
                           defaultExpanded={false}
                         />
+                      )}
+                      {streamingFailovers.length > 0 && (
+                        <div className="flex flex-col gap-1">
+                          {streamingFailovers.map((failover, idx) => (
+                            <div
+                              key={failover.timestamp ? `${failover.timestamp}-${idx}` : idx}
+                              role="status"
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE5FA] bg-[#F3F7FF] px-3 py-1.5 text-[11px] font-medium text-[#355389]"
+                            >
+                              <RefreshCw className="h-3 w-3 shrink-0 text-[#4D77C7]" />
+                              <span>{formatFailoverNotice(failover)}</span>
+                            </div>
+                          ))}
+                        </div>
                       )}
                       <div className="max-w-full rounded-2xl rounded-bl-md border border-[#DDD7F5] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
                         <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#5A5FA8]">

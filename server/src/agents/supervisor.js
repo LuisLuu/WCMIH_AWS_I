@@ -8,6 +8,10 @@ import {
   recordProviderUsage
 } from "../config/models.js";
 import { isAbortError } from "../streaming/streamErrorFormatter.js";
+import {
+  getActiveRoutingPreference,
+  normalizeRoutingPreference
+} from "./routingPreference.js";
 
 
 export const specialistEnum = z.enum([
@@ -88,13 +92,48 @@ Rules:
 - Do not claim to have executed any action.
 `;
 
-function synthesizeRationale({ mode, specialist, targetModel, subtasks = [] }) {
+export function buildSystemPrompt(routingPreference = "balanced") {
+  const pref = normalizeRoutingPreference(routingPreference);
+  if (pref === "cost-saver") {
+    return `${SYSTEM_PROMPT}
+Routing preference: cost-saver
+- Strongly favor DIRECT on targetModel "free" whenever a free model can handle the request cleanly without external tools, multi-step orchestration, or high-stakes actions.
+- Only choose ESCALATE for genuinely complex multi-step workflows, risky infrastructure/code/database execution, or high-stakes architectural/security audits.
+- When splitting subtasks, prefer targetModel "free" for any subtask that does not strictly require premium reasoning.
+- All schema constraints and safety rules above still apply.
+`;
+  }
+  if (pref === "quality-first") {
+    return `${SYSTEM_PROMPT}
+Routing preference: quality-first
+- Favor ESCALATE on targetModel "premium" for complex, analytical, comparative, design, or multi-step prompts where deeper reasoning materially improves answer quality.
+- Keep genuinely trivial greetings or one-line factual questions as DIRECT on targetModel "free".
+- All schema constraints and safety rules above still apply.
+`;
+  }
+  return SYSTEM_PROMPT;
+}
+
+function synthesizeRationale({
+  mode,
+  specialist,
+  targetModel,
+  subtasks = [],
+  routingPreference = "balanced"
+}) {
+  const pref = normalizeRoutingPreference(routingPreference);
   if (mode === "DIRECT") {
+    if (pref === "cost-saver") {
+      return `Routed DIRECT to the general specialist on the ${targetModel} tier (cost-saver preference) because a free model can handle this request cleanly.`;
+    }
     return `Routed DIRECT to the general specialist on the ${targetModel} tier because this request does not require multi-step specialist execution.`;
   }
   if (subtasks.length >= 2) {
     const domains = subtasks.map((item) => item.specialist).join(", ");
     return `Escalated on the ${targetModel} tier and split across ${subtasks.length} specialist subtasks (${domains}) to cover distinct domains.`;
+  }
+  if (pref === "quality-first") {
+    return `Escalated to the ${specialist} specialist on the ${targetModel} tier (quality-first preference) for deeper analytical reasoning.`;
   }
   return `Escalated to the ${specialist} specialist on the ${targetModel} tier for multi-step execution and review.`;
 }
@@ -155,9 +194,10 @@ const DOMAIN_MATCHERS = [
 
 // Compatibility fallback for offline WCM-35 tests.
 // This is NOT LLM inference.
-function mockRoute(prompt, taskId) {
+function mockRoute(prompt, taskId, routingPreference = "balanced") {
+  const pref = normalizeRoutingPreference(routingPreference);
   const lower = prompt.toLowerCase();
-  const complex =
+  const legacyComplex =
     lower.includes("aws") ||
     prompt.length > 100 ||
     lower.includes("architecture") ||
@@ -169,7 +209,23 @@ function mockRoute(prompt, taskId) {
 
   const matchedDomains = DOMAIN_MATCHERS.filter((domain) => domain.match(lower, prompt));
   const isCompound = matchedDomains.length >= 2;
-  const shouldEscalate = complex || isCompound;
+  const hasHighStakesDomain = matchedDomains.some((domain) => domain.targetModel === "premium");
+
+  let shouldEscalate;
+  if (pref === "cost-saver") {
+    const highStakesKeyword =
+      lower.includes("architecture") ||
+      lower.includes("audit") ||
+      lower.includes("high-stakes");
+    shouldEscalate = isCompound || hasHighStakesDomain || highStakesKeyword;
+  } else if (pref === "quality-first") {
+    const qualityEscalationCue =
+      prompt.length > 60 ||
+      /\b(analy[sz]e|analysis|compare|comparison|trade-?offs?|step-by-step|evaluate|explain why|pros and cons|strategy|plan|and then)\b/i.test(prompt);
+    shouldEscalate = legacyComplex || isCompound || hasHighStakesDomain || qualityEscalationCue;
+  } else {
+    shouldEscalate = legacyComplex || isCompound;
+  }
 
   const specialist = matchedDomains[0]?.specialist ?? "general";
   const subtasks = isCompound
@@ -199,7 +255,8 @@ function mockRoute(prompt, taskId) {
       mode,
       specialist: resolvedSpecialist,
       targetModel: shouldEscalate ? "premium" : "free",
-      subtasks
+      subtasks,
+      routingPreference: pref
     }),
     subtasks
   };
@@ -211,7 +268,7 @@ function mockRoute(prompt, taskId) {
 export async function routeIntent(
   prompt,
   taskId,
-  { model, userId, signal } = {}
+  { model, userId, signal, routingPreference } = {}
 ) {
   const effectiveSignal = signal ?? getActiveAbortSignal();
   effectiveSignal?.throwIfAborted();
@@ -224,12 +281,18 @@ export async function routeIntent(
     throw new Error("Valid taskId is required");
   }
 
+  const effectiveRoutingPreference = normalizeRoutingPreference(
+    routingPreference !== undefined
+      ? routingPreference
+      : getActiveRoutingPreference()
+  );
+
   if (!model && process.env.MOCK_AGENTS === "true") {
-    return mockRoute(prompt, taskId);
+    return mockRoute(prompt, taskId, effectiveRoutingPreference);
   }
 
   const messages = [
-    new SystemMessage(SYSTEM_PROMPT),
+    new SystemMessage(buildSystemPrompt(effectiveRoutingPreference)),
     new HumanMessage(prompt)
   ];
 
@@ -380,7 +443,8 @@ const executeForModel = async (modelInstance) => {
         mode: "DIRECT",
         specialist: "general",
         targetModel: "free",
-        subtasks
+        subtasks,
+        routingPreference: effectiveRoutingPreference
       }),
       subtasks
     };
@@ -404,7 +468,8 @@ const executeForModel = async (modelInstance) => {
       mode: "ESCALATE",
       specialist: decision.specialist,
       targetModel: "premium",
-      subtasks
+      subtasks,
+      routingPreference: effectiveRoutingPreference
     }),
     subtasks
   };

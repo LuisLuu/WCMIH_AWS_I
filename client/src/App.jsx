@@ -22,6 +22,35 @@ function formatDocumentType(sourceType) {
 }
 
 const DEVELOPER_MODE_STORAGE_KEY = 'projectv.developerMode';
+const ROUTING_PREFERENCE_STORAGE_KEY = 'projectv.routingPreference';
+
+const ROUTING_PREFERENCE_OPTIONS = [
+  {
+    value: 'balanced',
+    label: 'Balanced',
+    badge: 'Default',
+    description:
+      'Uses fast free models for simple questions and asks your OK before escalating bigger tasks to a premium model.',
+  },
+  {
+    value: 'cost-saver',
+    label: 'Cost Saver',
+    badge: 'Stretch allowance',
+    description:
+      'Favors free-tier direct routing whenever a free model can handle your request cleanly, reserving premium quota for high-stakes or multi-domain work.',
+  },
+  {
+    value: 'quality-first',
+    label: 'Quality First',
+    badge: 'Deeper reasoning',
+    description:
+      'Leans toward premium escalation for complex, analytical, or multi-step prompts. You still approve premium runs before they execute.',
+  },
+];
+
+const VALID_ROUTING_PREFERENCES = new Set(
+  ROUTING_PREFERENCE_OPTIONS.map((option) => option.value)
+);
 
 function readInitialDeveloperMode() {
   try {
@@ -31,9 +60,21 @@ function readInitialDeveloperMode() {
   }
 }
 
+function readInitialRoutingPreference() {
+  try {
+    const stored = window.localStorage.getItem(ROUTING_PREFERENCE_STORAGE_KEY);
+    return stored && VALID_ROUTING_PREFERENCES.has(stored) ? stored : 'balanced';
+  } catch {
+    return 'balanced';
+  }
+}
+
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
   const [progressionStyle, setProgressionStyle] = useState('terminal');
+  const [routingPreference, setRoutingPreference] = useState(
+    readInitialRoutingPreference
+  );
   const [developerMode, setDeveloperMode] = useState(readInitialDeveloperMode);
   const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
 
@@ -47,6 +88,19 @@ function AuthenticatedWorkspace({ health }) {
       // ignore storage errors
     }
   }, [developerMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        ROUTING_PREFERENCE_STORAGE_KEY,
+        VALID_ROUTING_PREFERENCES.has(routingPreference)
+          ? routingPreference
+          : 'balanced'
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [routingPreference]);
   
   // Knowledge Vault state
   const [documents, setDocuments] = useState([]);
@@ -203,8 +257,6 @@ function AuthenticatedWorkspace({ health }) {
       apiHealth={health}
       activeView={activeView}
       onSelectView={setActiveView}
-      progressionStyle={progressionStyle}
-      onChangeProgressionStyle={setProgressionStyle}
       developerMode={developerMode}
       onToggleDeveloperMode={() => setDeveloperMode((prev) => !prev)}
       telemetryRefreshKey={telemetryRefreshKey}
@@ -212,6 +264,7 @@ function AuthenticatedWorkspace({ health }) {
       {activeView === 'chat' && (
   <ChatArena
     progressionStyle={progressionStyle}
+    routingPreference={routingPreference}
     onUsageUpdated={handleUsageUpdated}
     onOpenLibrary={handleOpenLibrary}
   />
@@ -222,23 +275,74 @@ function AuthenticatedWorkspace({ health }) {
         <div className="mx-auto max-w-3xl rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
           <h2 className="text-lg font-bold text-[#2B2E45]">Customize Workspace</h2>
           <p className="mt-1 text-xs text-[#767A96]">
-            Configure default Progression display style and agent routing preferences.
+            Configure how Project V routes prompts between free and premium models, and choose your Progression display style.
           </p>
-          <div className="mt-5 space-y-3">
+          <div className="mt-5 space-y-4">
+            <div className="rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] p-4">
+              <div className="text-sm font-semibold text-[#2B2E45]">
+                Model Routing Preference
+              </div>
+              <div className="mt-0.5 text-xs text-[#7D829C]">
+                Guides the supervisor when deciding between fast free-tier replies and premium escalation. Saved automatically on this browser.
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Model Routing Preference"
+                className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+              >
+                {ROUTING_PREFERENCE_OPTIONS.map((option) => {
+                  const selected = routingPreference === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setRoutingPreference(option.value)}
+                      className={`flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors ${
+                        selected
+                          ? 'border-[#7B74D6] bg-[#F4F1FD] shadow-2xs'
+                          : 'border-[#E6E2F2] bg-white hover:border-[#C5BCE8]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#2B2E45]">
+                          {option.label}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            selected
+                              ? 'bg-[#E2DCFB] text-[#4C479E]'
+                              : 'bg-[#F3F1F8] text-[#737794]'
+                          }`}
+                        >
+                          {option.badge}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-[#666A86]">
+                        {option.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3">
               <div>
                 <div className="text-sm font-semibold text-[#2B2E45]">Default Progression View</div>
                 <div className="text-xs text-[#7D829C]">
-                  Switch between Terminal Logs (v1) and Interactive Office Map (v2).
+                  Choose between Logs (Terminal v1) and Office Map (v2) for the side Progression panel.
                 </div>
               </div>
               <select
+                aria-label="Default Progression View"
                 value={progressionStyle}
                 onChange={(e) => setProgressionStyle(e.target.value)}
-                className="rounded-xl border border-[#DFDCEB] bg-white px-3 py-1.5 text-xs font-semibold text-[#2B2E45]"
+                className="cursor-pointer rounded-xl border border-[#DFDCEB] bg-white px-3 py-1.5 text-xs font-semibold text-[#2B2E45]"
               >
-                <option value="terminal">Terminal Logs (v1)</option>
-                <option value="office">Office Map (v2)</option>
+                <option value="terminal">Style: Logs (Terminal v1)</option>
+                <option value="office">Style: Office (Map v2)</option>
               </select>
             </div>
 

@@ -7,8 +7,6 @@ export default function WorkspaceShell({
   apiHealth,
   activeView,
   onSelectView,
-  progressionStyle = 'terminal',
-  onChangeProgressionStyle,
   developerMode = false,
   onToggleDeveloperMode,
   telemetryRefreshKey = 0,
@@ -58,7 +56,7 @@ export default function WorkspaceShell({
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Multi-Provider Telemetry & Style Header */}
+        {/* Top Multi-Provider Telemetry Header */}
         <header className="relative z-30 flex h-14 shrink-0 items-center gap-2 border-b border-[#E9E6F4] bg-white/80 px-3 backdrop-blur-md sm:gap-3 sm:px-5">
           <button
             type="button"
@@ -71,8 +69,6 @@ export default function WorkspaceShell({
 
           <ProviderUsageBar
             apiHealth={apiHealth}
-            progressionStyle={progressionStyle}
-            onChangeProgressionStyle={onChangeProgressionStyle}
             developerMode={developerMode}
             onOpenMonitoring={() => onSelectView('quota')}
             refreshKey={telemetryRefreshKey}

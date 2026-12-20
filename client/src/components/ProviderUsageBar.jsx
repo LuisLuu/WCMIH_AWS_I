@@ -2,10 +2,8 @@
 import {
   AlertTriangle,
   ArrowUpRight,
-  Building2,
   ChevronDown,
   RefreshCw,
-  Terminal,
 } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 
@@ -50,8 +48,6 @@ function sourceBadgeLabel(source) {
 
 export default function ProviderUsageBar({
   apiHealth,
-  progressionStyle = 'terminal',
-  onChangeProgressionStyle,
   developerMode = false,
   onOpenMonitoring,
   refreshKey = 0,
@@ -613,27 +609,6 @@ export default function ProviderUsageBar({
             )}
           </>
         )}
-      </div>
-
-      {/* Right: Style Selector */}
-      <div className="relative flex shrink-0 items-center">
-        <span className="pointer-events-none absolute left-2.5 text-[#6A6F8E]">
-          {progressionStyle === 'office' ? (
-            <Building2 className="h-3.5 w-3.5" />
-          ) : (
-            <Terminal className="h-3.5 w-3.5" />
-          )}
-        </span>
-        <select
-          aria-label="Progression pane style"
-          value={progressionStyle}
-          onChange={(e) => onChangeProgressionStyle?.(e.target.value)}
-          className="h-8 cursor-pointer appearance-none rounded-lg border border-[#DFDCEB] bg-white pl-7 pr-7 text-xs font-semibold text-[#3A3E59] transition-colors hover:border-[#C5BCE8] focus:border-[#7B74D6] focus:outline-none"
-        >
-          <option value="terminal">Style: Logs</option>
-          <option value="office">Style: Office</option>
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[#7C809C]" />
       </div>
     </div>
   );
