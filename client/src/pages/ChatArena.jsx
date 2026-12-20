@@ -9,9 +9,9 @@ import {
   Layers,
   PanelRightClose,
   PanelRightOpen,
-  Plus,
   Send,
   ShieldAlert,
+  Sparkles,
   Square,
   XCircle,
 } from 'lucide-react';
@@ -27,22 +27,26 @@ import OrchestratorDecisionCard, {
 
 const QUICKSTARTS = [
   {
-    label: 'Fast Route',
-    icon: Code2,
+    label: 'Ask a quick question',
+    hint: 'Instant reply on a fast free model',
+    icon: Sparkles,
     text: 'Tell me a funny pun in English',
   },
   {
-    label: 'Escalate (HITL)',
-    icon: ShieldAlert,
+    label: 'Plan a cloud deployment',
+    hint: 'Multi-step plan — asks before using a premium model',
+    icon: Layers,
     text: 'Deploy our Node.js backend to AWS EC2',
   },
   {
-    label: 'Explain Architecture',
+    label: 'Explain an architecture concept',
+    hint: 'Plain-English breakdown of multi-provider failover',
     icon: FileText,
     text: 'Summarize how multi-provider failover protects free-tier apps',
   },
   {
-    label: 'Draft a Script',
+    label: 'Draft a utility script',
+    hint: 'Generate a PowerShell health check for localhost:3001',
     icon: Code2,
     text: 'Write a short PowerShell health check script for localhost:3001',
   },
@@ -932,10 +936,11 @@ export default function ChatArena({
         <button
           type="button"
           onClick={onOpenLibrary}
-          title="Attach / manage Knowledge Library files"
+          title="Open Your Documents"
+          aria-label="Open Your Documents"
           className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#5C607B] transition-colors hover:bg-[#F3F1FC] hover:text-[#2B2E45]"
         >
-          <Plus className="h-4 w-4" />
+          <FileText className="h-4 w-4" />
         </button>
 
         <textarea
@@ -978,19 +983,23 @@ export default function ChatArena({
 
   if (isEmpty && !loadingThread) {
     return (
-      <div className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-10">
+      <div className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-6">
         <div className="flex w-full max-w-2xl flex-col items-center">
           <h2 className="text-center text-3xl font-bold tracking-tight text-[#2B2E45]">
             What do you want to do today?
           </h2>
+          <p className="mt-2 max-w-xl text-center text-sm leading-relaxed text-[#6E728E]">
+            Project V automatically routes each task to the best free or premium model—and asks
+            before using premium quota so your allowance goes further.
+          </p>
 
-          <div className="mt-8 w-full">{composerBlock}</div>
+          <div className="mt-6 w-full">{composerBlock}</div>
 
-          <div className="mt-8 w-full">
-            <div className="mb-2.5 text-[11px] font-semibold text-[#8A8EA8]">
-              Quickstarts
+          <div className="mt-6 w-full">
+            <div className="mb-2 text-[11px] font-semibold text-[#8A8EA8]">
+              Try an example
             </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {QUICKSTARTS.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -998,11 +1007,19 @@ export default function ChatArena({
                     key={item.label}
                     type="button"
                     disabled={busy}
+                    title={item.text}
                     onClick={() => startStream(item.text)}
-                    className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#DFDCEB] bg-white/90 px-3 py-2.5 text-left text-xs font-semibold text-[#3A3E59] shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#C5BCE8] hover:shadow-xs"
+                    className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#DFDCEB] bg-white/90 px-3 py-2 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#C5BCE8] hover:shadow-xs disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <Icon className="h-3.5 w-3.5 shrink-0 text-[#6F68C4]" />
-                    <span className="truncate">{item.label}</span>
+                    <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6F68C4]" />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-[#3A3E59]">
+                        {item.label}
+                      </div>
+                      <div className="mt-0.5 line-clamp-1 text-[11px] text-[#7D829C]">
+                        {item.hint}
+                      </div>
+                    </div>
                   </button>
                 );
               })}
@@ -1010,7 +1027,7 @@ export default function ChatArena({
           </div>
 
           {error && (
-            <div className="mt-5 w-full rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
+            <div className="mt-4 w-full rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
               {error}
             </div>
           )}
@@ -1058,7 +1075,7 @@ export default function ChatArena({
 
             {loadingThread ? (
               <div className="py-16 text-center text-sm text-[#868AA4]">
-                Hydrating conversation from PostgreSQL...
+                Loading conversation...
               </div>
             ) : (
               <>

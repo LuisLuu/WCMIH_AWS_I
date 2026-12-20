@@ -8,6 +8,19 @@ import WorkspaceShell from './layouts/WorkspaceShell.jsx';
 import MonitoringDashboard from './components/MonitoringDashboard.jsx';
 import { apiRequest } from './services/api.js';
 
+function formatDocumentType(sourceType) {
+  if (!sourceType) return 'Document';
+  const normalized = String(sourceType).toLowerCase();
+  if (normalized.includes('pdf')) return 'PDF';
+  if (normalized.includes('markdown') || normalized === 'md' || normalized === '.md') {
+    return 'Markdown';
+  }
+  if (normalized.includes('text') || normalized === 'txt' || normalized === '.txt') {
+    return 'Text';
+  }
+  return String(sourceType).toUpperCase();
+}
+
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
   const [progressionStyle, setProgressionStyle] = useState('terminal');
@@ -62,7 +75,7 @@ function AuthenticatedWorkspace({ health }) {
         body: formData,
       });
       setVaultMsg(
-        `Ingested ${data.document?.fileName} (${data.document?.totalChunks} chunks)`
+        `Added ${data.document?.fileName || 'document'} — you can now ask questions about it in chat.`
       );
       setSelectedFile(null);
       await loadDocuments();
@@ -77,11 +90,11 @@ function AuthenticatedWorkspace({ health }) {
     setVaultError('');
     setVaultMsg('');
     try {
-      const data = await apiRequest(
+      await apiRequest(
         `/api/vault/documents/${encodeURIComponent(docId)}`,
         { method: 'DELETE' }
       );
-      setVaultMsg(`Deleted (${data.deletedChunks} chunks removed)`);
+      setVaultMsg('Removed document from Your Documents.');
       await loadDocuments();
     } catch (err) {
       setVaultError(err.message);
@@ -131,7 +144,7 @@ function AuthenticatedWorkspace({ health }) {
         method: 'PUT',
         body: { apiKey: keyValue.trim() },
       });
-      setKeyMsg(`Saved encrypted key for ${keyProvider}`);
+      setKeyMsg(`Saved API key for ${keyProvider}.`);
       setKeyValue('');
       await loadKeys();
       handleUsageUpdated();
@@ -213,10 +226,10 @@ function AuthenticatedWorkspace({ health }) {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-lg font-bold text-[#2B2E45]">
-                  Knowledge Vault (pgvector)
+                  Your Documents
                 </h2>
                 <p className="mt-1 text-xs text-[#767A96]">
-                  Upload .pdf, .txt, or .md files with strict MIME and magic-byte validation.
+                  Upload a PDF, Markdown, or text file, then ask questions about it in chat.
                 </p>
               </div>
               <button
@@ -245,7 +258,7 @@ function AuthenticatedWorkspace({ health }) {
                 className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#3A3E59] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4B5072] disabled:opacity-45"
               >
                 <Upload className="h-3.5 w-3.5" />
-                {vaultBusy ? 'Ingesting...' : 'Upload & Ingest'}
+                {vaultBusy ? 'Uploading...' : 'Upload Document'}
               </button>
             </form>
 
@@ -262,9 +275,13 @@ function AuthenticatedWorkspace({ health }) {
 
             <div className="mt-5 space-y-2">
               {documents.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[#8C90AA]">
-                  No documents ingested yet.
-                </p>
+                <div className="rounded-2xl border border-dashed border-[#E4E0F2] bg-[#FAF9FD] px-5 py-7 text-center">
+                  <p className="text-sm font-semibold text-[#3A3E59]">No documents yet</p>
+                  <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#767A96]">
+                    Upload a PDF, Markdown, or text file above. Once added, Project V can
+                    reference it whenever you ask related questions in chat.
+                  </p>
+                </div>
               ) : (
                 documents.map((doc) => (
                   <div
@@ -276,7 +293,12 @@ function AuthenticatedWorkspace({ health }) {
                         {doc.file_name}
                       </div>
                       <div className="text-xs text-[#7D829C]">
-                        {doc.chunk_count} chunks · {doc.source_type}
+                        {formatDocumentType(doc.source_type)} · Ready to search in chat
+                        {Number(doc.chunk_count) > 0
+                          ? ` (${doc.chunk_count} ${
+                              Number(doc.chunk_count) === 1 ? 'section' : 'sections'
+                            })`
+                          : ''}
                       </div>
                     </div>
                     <button
@@ -310,10 +332,12 @@ function AuthenticatedWorkspace({ health }) {
         <div className="h-full overflow-y-auto p-6">
           <div className="mx-auto max-w-3xl rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
             <h2 className="text-lg font-bold text-[#2B2E45]">
-              Encrypted API Key Ring (BYOK)
+              Your API Keys
             </h2>
-            <p className="mt-1 text-xs text-[#767A96]">
-              Provider keys are encrypted server-side; plaintext keys are never returned to the browser.
+            <p className="mt-1 text-xs leading-relaxed text-[#767A96]">
+              Optional — Project V works out of the box with built-in quota. Add your own key
+              anytime to use your own provider quota. Keys are encrypted on the server and never
+              shown again.
             </p>
 
             <form
@@ -334,7 +358,7 @@ function AuthenticatedWorkspace({ health }) {
                 type="password"
                 value={keyValue}
                 onChange={(e) => setKeyValue(e.target.value)}
-                placeholder="API Key"
+                placeholder="Paste your API key"
                 autoComplete="off"
                 className="min-w-[200px] flex-1 rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
               />
@@ -360,7 +384,7 @@ function AuthenticatedWorkspace({ health }) {
             <div className="mt-5 space-y-2">
               {providers.length === 0 ? (
                 <p className="py-6 text-center text-xs text-[#8C90AA]">
-                  No API keys saved yet.
+                  No personal keys added — you&apos;re using Project V&apos;s built-in quota.
                 </p>
               ) : (
                 providers.map((item) => {
