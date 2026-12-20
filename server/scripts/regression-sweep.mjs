@@ -30,6 +30,8 @@ const SUITES = [
   'tests/test-wcm78-graph-subtasks.mjs',
   'tests/test-wcm79-decision-persistence.mjs',
   'tests/test-wcm81-tier-governance.mjs',
+  'tests/test-wcm82-oauth-gate.mjs',
+  'tests/test-wcm86-routing-preference.mjs',
 ];
 
 function extractCounts(output) {

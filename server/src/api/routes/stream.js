@@ -19,6 +19,10 @@ import {
 import { withFailoverEventHandler } from "../../services/modelExecutionGuard.js";
 import { getGraphRuntime } from "../../agents/graphRuntime.js";
 import {
+  normalizeRoutingPreference,
+  withRoutingPreference
+} from "../../agents/routingPreference.js";
+import {
   runGraphStream,
   runMockStream,
   sendSSE
@@ -207,6 +211,7 @@ export function createStreamRouter({
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
   const preferredProvider = req.body?.preferredProvider;
+  const routingPreference = normalizeRoutingPreference(req.body?.routingPreference);
   const hasSessionId =
     req.body?.sessionId !== undefined &&
     req.body?.sessionId !== null &&
@@ -391,6 +396,7 @@ export function createStreamRouter({
   let actualTokensUsed = 0;
   let sawUsageSpan = false;
   const capturedSpans = [];
+  const capturedFailovers = [];
   const streamStartedAt = performance.now();
 
   const settleStreamQuota = async ({ failedOrCancelled = false, awaitingApproval = false } = {}) => {
@@ -423,7 +429,8 @@ export function createStreamRouter({
     sendSSE(res, "ready", {
       streamId,
       sessionId,
-      status: "streaming"
+      status: "streaming",
+      routingPreference
     });
 
     const send = async (event, data) => {
@@ -436,6 +443,14 @@ export function createStreamRouter({
       } else if (event === "failover") {
         assistantBuffer = "";
         assistantAgent = "specialist";
+        if (data && typeof data === "object") {
+          capturedFailovers.push({
+            fromProvider: data.fromProvider || data.failedProvider || data.provider || null,
+            toProvider: data.toProvider || null,
+            reason: data.reason || data.code || null,
+            timestamp: data.timestamp || new Date().toISOString()
+          });
+        }
       }
       if (!sendSSE(res, event, data)) {
         if (!controller.signal.aborted) {
@@ -478,19 +493,22 @@ export function createStreamRouter({
               },
               () => withPreferredProvider(
                 preferredProvider,
-                () => runGraphStream({
-                  graph,
-                  prompt,
-                  userId,
-                  threadId: sessionId,
-                  signal: controller.signal,
-                  send,
-                  onApprovalRequired: (details) =>
-                    createPendingActionRecord({
-                      userId,
-                      ...details
-                    })
-                })
+                () => withRoutingPreference(
+                  routingPreference,
+                  () => runGraphStream({
+                    graph,
+                    prompt,
+                    userId,
+                    threadId: sessionId,
+                    signal: controller.signal,
+                    send,
+                    onApprovalRequired: (details) =>
+                      createPendingActionRecord({
+                        userId,
+                        ...details
+                      })
+                  })
+                )
               )
             )
           );
@@ -515,6 +533,8 @@ export function createStreamRouter({
         ...(finalSubtaskResults.length > 0 ? { subtaskResults: finalSubtaskResults } : {}),
         ...(modelSpan ? { modelSpan } : {}),
         ...(capturedSpans.length > 0 ? { modelSpans: capturedSpans } : {}),
+        ...(capturedFailovers.length > 0 ? { failovers: capturedFailovers } : {}),
+        ...(routingPreference !== "balanced" ? { routingPreference } : {}),
         latencyMs: Math.max(0, Math.round(performance.now() - streamStartedAt))
       };
 
