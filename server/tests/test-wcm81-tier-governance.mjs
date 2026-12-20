@@ -51,11 +51,17 @@ check("Empty state returns empty byModel array", emptySummary.byModel, []);
 check("Empty state returns zeroed tierSplit with freeSharePercent === 0", emptySummary.tierSplit, {
   freeTokens: 0,
   premiumTokens: 0,
+  premiumTokensSaved: 0,
   totalTokens: 0,
   freeRequests: 0,
   premiumRequests: 0,
   freeSharePercent: 0,
 });
+check(
+  "Empty state premiumTokensSaved equals freeTokens (0)",
+  emptySummary.tierSplit.premiumTokensSaved,
+  emptySummary.tierSplit.freeTokens
+);
 check(
   "Empty state freeSharePercent is finite (not NaN)",
   Number.isFinite(emptySummary.tierSplit.freeSharePercent),
@@ -198,11 +204,17 @@ check(
 check("tierSplit aggregates free vs. premium tokens, requests, and freeSharePercent", mixedSummary.tierSplit, {
   freeTokens: 1500,
   premiumTokens: 3000,
+  premiumTokensSaved: 1500,
   totalTokens: 4500,
   freeRequests: 8,
   premiumRequests: 6,
   freeSharePercent: 33.3,
 });
+check(
+  "Mixed state premiumTokensSaved equals freeTokens (1500)",
+  mixedSummary.tierSplit.premiumTokensSaved,
+  mixedSummary.tierSplit.freeTokens
+);
 
 // ---------------------------------------------------------------------------
 // 3. Legacy GET /api/telemetry/summary backward compatibility
@@ -219,4 +231,4 @@ check("Legacy alertProvider field present", "alertProvider" in mixedSummary, tru
 check("Legacy failoverCount preserved", mixedSummary.failoverCount, null);
 check("Legacy failoverCountAvailable preserved", mixedSummary.failoverCountAvailable, false);
 
-console.log(`SUCCESS: ${passed}/22 WCM-81 tier governance tests passed`);
+console.log(`SUCCESS: ${passed}/24 WCM-81/WCM-85 tier governance & savings tests passed`);

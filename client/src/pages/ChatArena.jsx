@@ -1098,7 +1098,7 @@ export default function ChatArena({
           <button
             type="button"
             onClick={() => setPaneOpen((prev) => !prev)}
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E1F3] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4B4F6B] hover:border-[#C7BFEA]"
+            className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#E5E1F3] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4B4F6B] hover:border-[#C7BFEA] lg:inline-flex"
           >
             {paneOpen ? (
               <>
