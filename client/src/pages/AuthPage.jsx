@@ -1,7 +1,25 @@
-﻿import { useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import AuthIllustration from '../components/AuthIllustration.jsx';
+import { API_URL, apiRequest } from '../services/api.js';
+
+const API_BASE = API_URL.replace(/\/+$/, '');
+const GOOGLE_OAUTH_URL = `${API_BASE}/api/auth/google`;
+const GITHUB_OAUTH_URL = `${API_BASE}/api/auth/github`;
+
+const OAUTH_ERROR_MESSAGES = {
+  oauth_cancelled: 'Sign-in was cancelled. You can try again or use your email and password.',
+  oauth_state_mismatch: 'Your sign-in session expired or could not be verified. Please try again.',
+  oauth_email_unverified:
+    'We could not verify an email address for that account. Please verify it with your provider or sign in with email.',
+  oauth_not_configured: 'That sign-in provider is not currently available.',
+  oauth_failed: 'We could not complete sign-in with that provider. Please try again.',
+};
+
+function formatOAuthError(code) {
+  return OAUTH_ERROR_MESSAGES[code] || OAUTH_ERROR_MESSAGES.oauth_failed;
+}
 
 function GoogleIcon() {
   return (
@@ -30,7 +48,7 @@ function BrandSpark() {
   );
 }
 
-export default function AuthPage({ apiHealth }) {
+export default function AuthPage() {
   const { login, register, demoLogin } = useAuth();
 
   const [mode, setMode] = useState('login');
@@ -41,23 +59,60 @@ export default function AuthPage({ apiHealth }) {
   const [showPassword, setShowPassword] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
 
+  const [oauthProviders, setOauthProviders] = useState({
+    google: false,
+    github: false,
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
 
   const isSignUp = mode === 'register';
+  const hasOAuth = oauthProviders.google || oauthProviders.github;
+  const oauthGridClass =
+    oauthProviders.google && oauthProviders.github ? 'grid-cols-2' : 'grid-cols-1';
+
+  useEffect(() => {
+    let active = true;
+    let hasAuthError = false;
+
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('authError');
+    if (authError) {
+      hasAuthError = true;
+      setError(formatOAuthError(authError));
+      params.delete('authError');
+      const nextSearch = params.toString();
+      const cleanedUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanedUrl);
+    }
+
+    apiRequest('/api/auth/providers')
+      .then((data) => {
+        if (!active) return;
+        setOauthProviders({
+          google: Boolean(data?.google),
+          github: Boolean(data?.github),
+        });
+      })
+      .catch(() => {
+        if (!active || hasAuthError) return;
+        setError('Unable to reach the authentication service. Please check your connection and try again.');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function switchMode(nextMode) {
     setMode(nextMode);
     setError('');
-    setNotice('');
     setConfirmPassword('');
   }
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
-    setNotice('');
 
     if (isSignUp && password !== confirmPassword) {
       setError('Passwords do not match.');
@@ -80,24 +135,16 @@ export default function AuthPage({ apiHealth }) {
     }
   }
 
-  async function handleDemo(demoEmail) {
+  async function handleDemo() {
     setError('');
-    setNotice('');
     setBusy(true);
     try {
-      await demoLogin(demoEmail);
+      await demoLogin('demo.user@wcmih.local');
     } catch (err) {
       setError(err.message || 'Demo login failed.');
     } finally {
       setBusy(false);
     }
-  }
-
-  function handleOAuthClick(providerName) {
-    setError('');
-    setNotice(
-      `${providerName} OAuth is UI-ready. Next step: wire /api/auth/${providerName.toLowerCase()} + PKCE in server/src/api/routes/auth.js.`
-    );
   }
 
   return (
@@ -118,10 +165,8 @@ export default function AuthPage({ apiHealth }) {
               <h1 className="text-2xl font-bold tracking-tight text-[#2B2E45]">
                 {isSignUp ? 'Create an account' : 'Welcome back!'}
               </h1>
-              <p className="mt-0.5 text-xs text-[#767A96]">
-                {isSignUp
-                  ? 'Set up your calm Project V workspace'
-                  : 'Please enter your details'}
+              <p className="mt-1 text-xs leading-relaxed text-[#767A96]">
+                Smart AI routing picks the right model per prompt to save your quota.
               </p>
             </div>
 
@@ -193,7 +238,7 @@ export default function AuthPage({ apiHealth }) {
               )}
 
               {!isSignUp && (
-                <div className="flex items-center justify-between pt-0.5 text-xs">
+                <div className="flex items-center pt-0.5 text-xs">
                   <label className="flex cursor-pointer items-center gap-2 text-[#6B708C] select-none">
                     <input
                       type="checkbox"
@@ -203,19 +248,12 @@ export default function AuthPage({ apiHealth }) {
                     />
                     Remember for 30 days
                   </label>
-                  <span className="text-[11px] text-[#A2A6BC]">HttpOnly session</span>
                 </div>
               )}
 
               {error && (
                 <div role="alert" className="rounded-lg border border-[#F5C6CB] bg-[#FFF5F5] px-3 py-1.5 text-xs font-medium text-[#B84752]">
                   {error}
-                </div>
-              )}
-
-              {notice && (
-                <div role="status" className="rounded-lg border border-[#F4DFB6] bg-[#FFFBF2] px-3 py-1.5 text-xs text-[#8A6628]">
-                  {notice}
                 </div>
               )}
 
@@ -233,50 +271,51 @@ export default function AuthPage({ apiHealth }) {
                     : 'Log In'}
               </button>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleOAuthClick('Google')}
-                  className="flex cursor-pointer items-center justify-center gap-2 rounded-full border border-[#ECEAF5] bg-[#F8F7FC] py-2 text-xs font-semibold text-[#3C405B] transition-colors hover:bg-[#EFECF9] disabled:opacity-60"
-                >
-                  <GoogleIcon />
-                  Google
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleOAuthClick('GitHub')}
-                  className="flex cursor-pointer items-center justify-center gap-2 rounded-full border border-[#ECEAF5] bg-[#F8F7FC] py-2 text-xs font-semibold text-[#3C405B] transition-colors hover:bg-[#EFECF9] disabled:opacity-60"
-                >
-                  <GitHubIcon />
-                  GitHub
-                </button>
-              </div>
+              {hasOAuth && (
+                <div className={`grid gap-2.5 ${oauthGridClass}`}>
+                  {oauthProviders.google && (
+                    <a
+                      href={GOOGLE_OAUTH_URL}
+                      aria-disabled={busy}
+                      onClick={(e) => {
+                        if (busy) e.preventDefault();
+                      }}
+                      className={`flex items-center justify-center gap-2 rounded-full border border-[#ECEAF5] bg-[#F8F7FC] py-2 text-xs font-semibold text-[#3C405B] transition-colors hover:bg-[#EFECF9] ${
+                        busy ? 'pointer-events-none opacity-60' : 'cursor-pointer'
+                      }`}
+                    >
+                      <GoogleIcon />
+                      Continue with Google
+                    </a>
+                  )}
+                  {oauthProviders.github && (
+                    <a
+                      href={GITHUB_OAUTH_URL}
+                      aria-disabled={busy}
+                      onClick={(e) => {
+                        if (busy) e.preventDefault();
+                      }}
+                      className={`flex items-center justify-center gap-2 rounded-full border border-[#ECEAF5] bg-[#F8F7FC] py-2 text-xs font-semibold text-[#3C405B] transition-colors hover:bg-[#EFECF9] ${
+                        busy ? 'pointer-events-none opacity-60' : 'cursor-pointer'
+                      }`}
+                    >
+                      <GitHubIcon />
+                      Continue with GitHub
+                    </a>
+                  )}
+                </div>
+              )}
             </form>
 
-            <div className="mt-3.5 border-t border-[#F1EFF8] pt-2.5">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[#969AB0]">
-                <span>Quick Demo:</span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleDemo('demo.user@wcmih.local')}
-                    className="cursor-pointer rounded-full border border-[#E5E2F2] bg-[#FAF9FD] px-2.5 py-0.5 font-medium text-[#555975] transition-colors hover:border-[#C5BFEA] hover:text-[#2B2E45]"
-                  >
-                    Demo User
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleDemo('dev.lead@wcmih.local')}
-                    className="cursor-pointer rounded-full border border-[#E5E2F2] bg-[#FAF9FD] px-2.5 py-0.5 font-medium text-[#555975] transition-colors hover:border-[#C5BFEA] hover:text-[#2B2E45]"
-                  >
-                    Dev Lead
-                  </button>
-                </div>
-              </div>
+            <div className="mt-3.5 border-t border-[#F1EFF8] pt-3 text-center">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleDemo}
+                className="w-full cursor-pointer rounded-full border border-[#E5E2F2] bg-[#FAF9FD] py-2 text-xs font-semibold text-[#555975] transition-colors hover:border-[#C5BFEA] hover:bg-[#F3F0FB] hover:text-[#2B2E45] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Try a Demo
+              </button>
             </div>
           </div>
 
@@ -291,9 +330,6 @@ export default function AuthPage({ apiHealth }) {
                 {isSignUp ? 'Log In' : 'Sign Up'}
               </button>
             </p>
-            {apiHealth && (
-              <p className="mt-0.5 text-[10px] text-[#A2A6BC]">API: {apiHealth}</p>
-            )}
           </div>
         </div>
       </div>
