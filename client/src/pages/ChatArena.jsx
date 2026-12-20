@@ -58,6 +58,20 @@ const MANUAL_PROVIDERS = [
   { value: 'openrouter', label: 'OpenRouter' },
 ];
 
+function formatDecisionLabel(decision) {
+  const upper = typeof decision === 'string' ? decision.trim().toUpperCase() : '';
+  if (upper === 'APPROVE') return 'Approved';
+  if (upper === 'DOWNGRADE') return 'Used free model';
+  if (upper === 'REJECT') return 'Cancelled';
+  return decision || '';
+}
+
+function formatTierLabel(tier) {
+  const lower = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+  if (lower.includes('free')) return 'Free model';
+  return 'Premium model';
+}
+
 function buildModelSpanEntry(span, fallbackAgent = 'specialist') {
   if (!span || typeof span !== 'object') return null;
 
@@ -91,7 +105,7 @@ function buildModelSpanEntry(span, fallbackAgent = 'specialist') {
     entry: {
       timestamp: span.timestamp || new Date().toISOString(),
       kind: 'SPAN',
-      title: `${span.agent || fallbackAgent} → ${modelLabel || 'model'}`,
+      title: `${formatSpecialistLabel(span.agent || fallbackAgent)} → ${modelLabel || 'model'}`,
       detail: detailParts.length > 0 ? detailParts.join(' · ') : null,
     },
   };
@@ -205,8 +219,10 @@ export default function ChatArena({
 
   const activeRef = useRef(null);
   const scrollEndRef = useRef(null);
+  const approvalCardRef = useRef(null);
   const splitContainerRef = useRef(null);
   const draggingRef = useRef(false);
+  const hasPendingApproval = Boolean(pendingApproval);
 
   useEffect(() => {
     if (activeRef.current && activeRef.current.sessionId === activeSessionId) {
@@ -234,8 +250,16 @@ export default function ChatArena({
   }, [activeSessionId, pendingApproval?.actionId]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingText, streamingDecision, pendingApproval]);
+    if (!hasPendingApproval) {
+      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, streamingText, streamingDecision, hasPendingApproval]);
+
+  useEffect(() => {
+    if (hasPendingApproval) {
+      approvalCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [hasPendingApproval, pendingApproval?.actionId]);
 
   useEffect(() => {
     return () => {
@@ -318,10 +342,11 @@ export default function ChatArena({
           {
             timestamp: new Date().toISOString(),
             kind: 'START',
-            title: `Dispatching (${
+            title: `Sending request (${
               routingMode === 'manual'
-                ? `MANUAL · ${preferredProvider.toUpperCase()}`
-                : 'AUTO'
+                ? MANUAL_PROVIDERS.find((p) => p.value === preferredProvider)?.label ||
+                  preferredProvider
+                : 'Auto'
             })`,
             detail: null,
           },
@@ -341,6 +366,7 @@ export default function ChatArena({
     let assistantAgent = 'specialist';
     let liveOrchestratorDecision = null;
     let liveSubtaskResults = null;
+    const liveModelSpans = [];
 
     try {
       const response = await streamChat({
@@ -433,19 +459,22 @@ export default function ChatArena({
                           : 'STAGE',
                   title:
                     stage === 'specialist_active'
-                      ? `Specialist active: ${data.specialist || 'general'}`
+                      ? `${formatSpecialistLabel(data.specialist)} assistant working`
                       : stage === 'routing'
-                        ? 'Supervisor analyzing intent'
+                        ? 'Understanding your request'
                         : stage === 'awaiting_approval'
-                          ? 'Paused for human approval'
-                          : `Stage: ${stage}`,
-                  detail: data.model ? `Target: ${data.model}` : null,
+                          ? 'Waiting for your OK'
+                          : `Step: ${stage.replace(/_/g, ' ')}`,
+                  detail: data.model ? `Model: ${data.model}` : null,
                 },
               ],
             }));
           }
 
           if (event === 'model_span') {
+            if (data && typeof data === 'object') {
+              liveModelSpans.push(data);
+            }
             const formatted = buildModelSpanEntry(data, 'specialist');
             if (formatted) {
               updateTurn(turnId, (turn) => ({
@@ -540,6 +569,20 @@ export default function ChatArena({
               const finalSubtaskResults = Array.isArray(data.subtaskResults)
                 ? data.subtaskResults
                 : liveSubtaskResults;
+              const finalModelSpans =
+                Array.isArray(data.modelSpans) && data.modelSpans.length > 0
+                  ? data.modelSpans
+                  : liveModelSpans.length > 0
+                    ? liveModelSpans
+                    : null;
+              const finalModelSpan =
+                data.modelSpan ||
+                (finalModelSpans
+                  ? [...finalModelSpans]
+                      .reverse()
+                      .find((s) => String(s?.agent || '').trim().toLowerCase() !== 'supervisor') ||
+                    finalModelSpans[finalModelSpans.length - 1]
+                  : null);
               if (accumulated.trim()) {
                 setMessages((prev) => [
                   ...prev,
@@ -548,10 +591,15 @@ export default function ChatArena({
                     role: 'assistant',
                     content: accumulated,
                     agent: assistantAgent,
-                    ...(finalDecision || (Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0)
+                    ...(finalDecision ||
+                    finalModelSpan ||
+                    finalModelSpans ||
+                    (Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0)
                       ? {
                           metadata: {
                             ...(finalDecision ? { orchestratorDecision: finalDecision } : {}),
+                            ...(finalModelSpan ? { modelSpan: finalModelSpan } : {}),
+                            ...(finalModelSpans ? { modelSpans: finalModelSpans } : {}),
                             ...(Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0
                               ? { subtaskResults: finalSubtaskResults }
                               : {}),
@@ -692,8 +740,8 @@ export default function ChatArena({
       const hitlEntry = {
         timestamp: new Date().toISOString(),
         kind: 'HITL',
-        title: `Operator decision: ${decision}`,
-        detail: data.targetModel ? `Target: ${data.targetModel}` : null,
+        title: `Your choice: ${formatDecisionLabel(decision)}`,
+        detail: data.targetModel ? `Model tier: ${formatTierLabel(data.targetModel)}` : null,
       };
 
       const rawSpans =
@@ -717,9 +765,9 @@ export default function ChatArena({
         postEntries.push({
           timestamp: new Date().toISOString(),
           kind: 'SPAN',
-          title: `${data.specialist || resolvedApproval?.specialist || 'specialist'} → ${
+          title: `${formatSpecialistLabel(data.specialist || resolvedApproval?.specialist)} → ${formatTierLabel(
             data.targetModel || 'free'
-          } tier`,
+          )}`,
           detail: latencyLabel ? `Completed · ${latencyLabel}` : 'Completed',
         });
       }
@@ -769,8 +817,8 @@ export default function ChatArena({
 
       const replyText =
         decision === 'REJECT'
-          ? 'Execution rejected by operator. Specialist agent remained dormant.'
-          : data.output || 'Approved action completed.';
+          ? 'Request cancelled — no model was run.'
+          : data.output || 'Request completed.';
 
       const resolvedOrchestratorDecision = buildResolvedOrchestratorDecision(
         data,
@@ -795,6 +843,9 @@ export default function ChatArena({
             decision,
             targetModel: data.targetModel,
             ...(data.modelSpan ? { modelSpan: data.modelSpan } : {}),
+            ...(Array.isArray(data.modelSpans) && data.modelSpans.length > 0
+              ? { modelSpans: data.modelSpans }
+              : {}),
             ...(resolvedOrchestratorDecision
               ? { orchestratorDecision: resolvedOrchestratorDecision }
               : {}),
@@ -813,12 +864,10 @@ export default function ChatArena({
           /DAILY_QUOTA_EXCEEDED/i.test(err.message || ''));
 
       if (isDailyQuotaExceeded) {
-        const detailMessage =
-          err.data?.message ||
-          'Daily token quota exceeded for premium execution. Downgrade to the free tier or wait for the daily UTC reset.';
         setApprovalQuotaBlocked({
           code: err.data?.error || 'DAILY_QUOTA_EXCEEDED',
-          message: detailMessage,
+          message:
+            'Your daily premium model allowance has been used up for today. It resets automatically at 00:00 UTC.',
           remainingTokens: err.data?.remainingTokens ?? 0,
         });
         setTurnTraces((prev) => {
@@ -834,8 +883,8 @@ export default function ChatArena({
                 {
                   timestamp: new Date().toISOString(),
                   kind: 'ERR',
-                  title: 'Approve blocked (429 DAILY_QUOTA_EXCEEDED)',
-                  detail: 'Checkpoint remains PENDING — click Downgrade (Free Tier) or Reject.',
+                  title: 'Daily premium allowance reached',
+                  detail: 'Waiting for your choice — pick Use Free Model Instead or Cancel.',
                 },
               ],
             },
@@ -843,7 +892,7 @@ export default function ChatArena({
         });
         onUsageUpdated?.();
       } else {
-        setError(`Decision failed: ${err.data?.message || err.message}`);
+        setError(`Could not complete your choice: ${err.data?.message || err.message}`);
       }
     } finally {
       setDecisionBusy(false);
@@ -951,7 +1000,7 @@ export default function ChatArena({
           onKeyDown={handleKeyDown}
           placeholder={
             pendingApproval
-              ? 'Resolve the paused approval card above to continue...'
+              ? 'Choose an option on the approval card above to continue...'
               : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
           }
           className="max-h-28 min-h-[34px] flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
@@ -1093,6 +1142,12 @@ export default function ChatArena({
                             <OrchestratorDecisionCard
                               decision={sysDecision}
                               subtaskResults={sysSubtaskResults}
+                              modelSpan={msg.metadata?.modelSpan}
+                              modelSpans={
+                                Array.isArray(msg.metadata?.modelSpans)
+                                  ? msg.metadata.modelSpans
+                                  : undefined
+                              }
                               defaultExpanded={false}
                             />
                           </div>
@@ -1129,17 +1184,23 @@ export default function ChatArena({
                           <OrchestratorDecisionCard
                             decision={msgDecision}
                             subtaskResults={msgSubtaskResults}
+                            modelSpan={msg.metadata?.modelSpan}
+                            modelSpans={
+                              Array.isArray(msg.metadata?.modelSpans)
+                                ? msg.metadata.modelSpans
+                                : undefined
+                            }
                             defaultExpanded={false}
                           />
                         )}
                         <div className="max-w-full rounded-2xl rounded-bl-md border border-[#E9E6F4] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
                           <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
                             <span className="rounded-md bg-[#F3F1FC] px-2 py-0.5">
-                              {msg.agent || 'specialist'}
+                              {formatSpecialistLabel(msg.agent || 'specialist')}
                             </span>
-                            {msg.metadata?.decision && (
+                            {msg.metadata?.decision && !msgDecision && (
                               <span className="rounded-md bg-[#EEF7F4] px-2 py-0.5 text-[#2F7564]">
-                                {msg.metadata.decision}
+                                {formatDecisionLabel(msg.metadata.decision)}
                               </span>
                             )}
                           </div>
@@ -1150,10 +1211,10 @@ export default function ChatArena({
                   );
                 })}
 
-                {(streamingText || streamingDecision || busy) && (
+                {(streamingText || (streamingDecision && !pendingApproval) || busy) && (
                   <div className="flex justify-start">
                     <div className="flex w-full max-w-[88%] flex-col items-start gap-1.5">
-                      {streamingDecision && (
+                      {streamingDecision && !pendingApproval && (
                         <OrchestratorDecisionCard
                           decision={streamingDecision}
                           isStreaming
@@ -1163,13 +1224,15 @@ export default function ChatArena({
                       <div className="max-w-full rounded-2xl rounded-bl-md border border-[#DDD7F5] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
                         <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#5A5FA8]">
                           <span className="h-2 w-2 animate-pulse rounded-full bg-[#7B74D6]" />
-                          <span>{streamingText ? 'Streaming response...' : 'Routing request...'}</span>
+                          <span>
+                            {streamingText ? 'Writing reply...' : 'Choosing the best approach...'}
+                          </span>
                         </div>
                         {streamingText ? (
                           <MarkdownMessage content={streamingText} />
                         ) : (
                           <div className="whitespace-pre-wrap text-[#737794]">
-                            Analyzing intent and delegating...
+                            Checking the best model for your request...
                           </div>
                         )}
                       </div>
@@ -1183,17 +1246,21 @@ export default function ChatArena({
                     : [];
                   const hasApprovalMultiSubtasks = approvalSubtasks.length > 1;
                   const approvalFallbackTier = pendingApproval.targetModel || 'premium';
+                  const isQuotaBlocked = Boolean(approvalQuotaBlocked);
 
                   return (
-                  <div className="rounded-2xl border border-[#F1CD86] bg-[#FFFBF2] p-5 shadow-sm">
+                  <div
+                    ref={approvalCardRef}
+                    className="rounded-2xl border border-[#F1CD86] bg-[#FFFBF2] p-5 shadow-sm"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-sm font-bold text-[#7A5415]">
                         <ShieldAlert className="h-4 w-4 shrink-0 text-[#D98A1B]" />
-                        <span>Checkpoint Paused — Human Authorization Required</span>
+                        <span>This request needs your OK — it will use a premium model</span>
                       </div>
-                      <span className="rounded-full border border-[#F1CD86] bg-[#FFF3D6] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#8A5F16]">
-                        {formatSpecialistLabel(pendingApproval.specialist || 'specialist')} ·{' '}
-                        {approvalFallbackTier}
+                      <span className="rounded-full border border-[#F1CD86] bg-[#FFF3D6] px-2.5 py-0.5 text-[11px] font-semibold text-[#8A5F16]">
+                        {formatSpecialistLabel(pendingApproval.specialist || 'general')} ·{' '}
+                        {formatTierLabel(approvalFallbackTier)}
                       </span>
                     </div>
 
@@ -1201,7 +1268,7 @@ export default function ChatArena({
                       pendingApproval.rationale.trim() && (
                         <div className="mt-3 rounded-xl border border-[#F1D59A] bg-[#FFF6E0]/80 px-3.5 py-2.5 text-xs text-[#6B4E1C]">
                           <div className="mb-0.5 text-[10px] font-bold tracking-wider text-[#9A6B19] uppercase">
-                            Why this route
+                            Why this model
                           </div>
                           <p className="leading-relaxed">{pendingApproval.rationale.trim()}</p>
                         </div>
@@ -1211,7 +1278,7 @@ export default function ChatArena({
                       <div className="mt-3">
                         <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-[#9A6B19] uppercase">
                           <Layers className="h-3.5 w-3.5 text-[#D98A1B]" />
-                          <span>Subtask Breakdown ({approvalSubtasks.length} subtasks)</span>
+                          <span>What I&apos;ll do ({approvalSubtasks.length} steps)</span>
                         </div>
                         <ol className="space-y-1.5">
                           {approvalSubtasks.map((subtask, idx) => {
@@ -1244,7 +1311,9 @@ export default function ChatArena({
                                         : 'border-[#C7E6DC] bg-[#EEF7F4] text-[#286B5B]'
                                     }`}
                                   >
-                                    {effectiveTier === 'premium' ? 'Premium' : 'Free'}
+                                    {effectiveTier === 'premium'
+                                      ? 'Higher-quality model'
+                                      : 'Free model'}
                                   </span>
                                 </div>
                               </li>
@@ -1257,14 +1326,19 @@ export default function ChatArena({
                     {!hasApprovalMultiSubtasks &&
                       Array.isArray(pendingApproval.steps) &&
                       pendingApproval.steps.length > 0 && (
-                        <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-[#6B4E1C]">
-                          {pendingApproval.steps.map((step, idx) => (
-                            <li key={idx}>{step}</li>
-                          ))}
-                        </ol>
+                        <div className="mt-3">
+                          <div className="mb-1 text-[10px] font-bold tracking-wider text-[#9A6B19] uppercase">
+                            What I&apos;ll do
+                          </div>
+                          <ol className="list-decimal space-y-1 pl-5 text-xs text-[#6B4E1C]">
+                            {pendingApproval.steps.map((step, idx) => (
+                              <li key={idx}>{step}</li>
+                            ))}
+                          </ol>
+                        </div>
                       )}
 
-                    {approvalQuotaBlocked && (
+                    {isQuotaBlocked && (
                       <div
                         role="alert"
                         className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#F3B9C0] bg-[#FFF5F5] px-3.5 py-3 text-xs text-[#9E3540]"
@@ -1272,15 +1346,15 @@ export default function ChatArena({
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#C94452]" />
                         <div className="space-y-1">
                           <div className="font-bold">
-                            Daily Premium Quota Exhausted (HTTP 429 · {approvalQuotaBlocked.code})
+                            You&apos;ve used today&apos;s premium allowance
                           </div>
                           <p className="leading-relaxed text-[#872E37]">
                             {approvalQuotaBlocked.message}
                           </p>
                           <p className="font-semibold text-[#7A5415]">
-                            This checkpoint is still PENDING. Click{' '}
-                            <span className="underline">Downgrade (Free Tier)</span> below to run on
-                            the exempt free tier, or Reject to cancel.
+                            Your request is still waiting for your choice. Choose{' '}
+                            <span className="underline">Use Free Model Instead</span> below to
+                            continue at no quota cost, or Cancel to stop.
                           </p>
                         </div>
                       </div>
@@ -1289,44 +1363,53 @@ export default function ChatArena({
                     <div className="mt-4 flex flex-wrap gap-2.5">
                       <button
                         type="button"
-                        disabled={decisionBusy || !pendingApproval.actionId}
+                        disabled={decisionBusy || !pendingApproval.actionId || isQuotaBlocked}
                         onClick={() => handleApprovalDecision('APPROVE')}
-                        className={`flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
-                          approvalQuotaBlocked
-                            ? 'border border-[#BFD9D1] bg-[#E8F4F0] text-[#3E6F60] hover:bg-[#D9ECE6]'
-                            : 'bg-[#2E7D67] text-white hover:bg-[#256754]'
+                        className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition-colors ${
+                          isQuotaBlocked
+                            ? 'cursor-not-allowed border border-[#D9DCE8] bg-[#F1F2F7] text-[#8A8FA8] opacity-70'
+                            : 'cursor-pointer bg-[#2E7D67] text-white hover:bg-[#256754] disabled:cursor-not-allowed disabled:opacity-50'
                         }`}
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        {decisionBusy ? 'Resuming...' : 'Approve'}
+                        {decisionBusy && !isQuotaBlocked ? 'Starting...' : 'Use Premium Model'}
                       </button>
 
                       <button
                         type="button"
                         disabled={decisionBusy || !pendingApproval.actionId}
                         onClick={() => handleApprovalDecision('DOWNGRADE')}
-                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold transition-all disabled:opacity-50 ${
-                          approvalQuotaBlocked
-                            ? 'border-[#C47A12] bg-[#D98A1B] text-white shadow-xs ring-2 ring-[#F1CD86] hover:bg-[#BF7814]'
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                          isQuotaBlocked
+                            ? 'border-[#256754] bg-[#2E7D67] text-white shadow-sm ring-2 ring-[#9CD5C3] hover:bg-[#256754]'
                             : 'border-[#E9BE6B] bg-[#FFF1CE] text-[#7A5415] hover:bg-[#FDE6AF]'
                         }`}
                       >
                         <ArrowDownCircle className="h-3.5 w-3.5" />
-                        {approvalQuotaBlocked
-                          ? 'Downgrade (Free Tier) — Recommended'
-                          : 'Downgrade (Free Tier)'}
+                        {decisionBusy && isQuotaBlocked
+                          ? 'Starting...'
+                          : isQuotaBlocked
+                            ? 'Use Free Model Instead (Recommended)'
+                            : 'Use Free Model Instead'}
                       </button>
 
                       <button
                         type="button"
                         disabled={decisionBusy || !pendingApproval.actionId}
                         onClick={() => handleApprovalDecision('REJECT')}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-4 py-2 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3] disabled:opacity-50"
+                        className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-4 py-2 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <XCircle className="h-3.5 w-3.5" />
-                        Reject
+                        Cancel
                       </button>
                     </div>
+
+                    <p className="mt-2.5 text-[11px] leading-relaxed text-[#7D6333]">
+                      <span className="font-semibold">Use Premium Model</span> for deeper reasoning
+                      (uses daily allowance) ·{' '}
+                      <span className="font-semibold">Use Free Model Instead</span> for zero quota
+                      cost · <span className="font-semibold">Cancel</span> to stop without running.
+                    </p>
                   </div>
                   );
                 })()}
