@@ -186,6 +186,7 @@ export async function getTelemetrySummary(userId, db) {
   const tierSplit = {
     freeTokens,
     premiumTokens,
+    premiumTokensSaved: freeTokens,
     totalTokens: tierTotalTokens,
     freeRequests,
     premiumRequests,

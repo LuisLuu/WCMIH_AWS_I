@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Sparkles } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 
 const PROVIDERS = ['gemini', 'groq', 'openrouter'];
@@ -25,6 +25,7 @@ function providerLabel(provider) {
 }
 
 export default function MonitoringDashboard({
+  developerMode = false,
   quotaPrompt,
   setQuotaPrompt,
   quotaBusy,
@@ -62,6 +63,9 @@ export default function MonitoringDashboard({
       : null;
   const freeTokens = Number(rawTierSplit?.freeTokens || 0);
   const premiumTokens = Number(rawTierSplit?.premiumTokens || 0);
+  const premiumTokensSaved = Number(
+    rawTierSplit?.premiumTokensSaved ?? rawTierSplit?.freeTokens ?? 0
+  );
   const tierTotalTokens = Number(rawTierSplit?.totalTokens || 0);
   const freeRequests = Number(rawTierSplit?.freeRequests || 0);
   const premiumRequests = Number(rawTierSplit?.premiumRequests || 0);
@@ -108,10 +112,10 @@ export default function MonitoringDashboard({
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-[#2B2E45]">
-                Usage & Provider Monitoring
+                Usage &amp; Savings
               </h2>
               <p className="mt-1 text-xs text-[#767A96]">
-                Live telemetry and provider pressure · Daily budget resets in UTC
+                Today&apos;s allowance (resets 00:00 UTC) and model usage breakdown
               </p>
             </div>
             <button
@@ -157,6 +161,47 @@ export default function MonitoringDashboard({
                   Showing the last successful snapshot.
                 </p>
               )}
+              {/* WCM-85: Plain-English Savings Headline Card */}
+              <div className="mt-5 rounded-2xl border border-[#CFECE2] bg-gradient-to-r from-[#EFFAF6] via-[#F7FCF9] to-[#F4F3FC] p-5">
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#DFF4EC] text-[#2A6F5B]">
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    {tierTotalTokens > 0 ? (
+                      <>
+                        <p className="text-base font-bold leading-snug text-[#20362F] sm:text-lg">
+                          <span className="text-[#1F6A54]">{freeSharePercent}%</span> of your usage
+                          ran on free models — saving{' '}
+                          <span className="font-mono text-[#1F6A54]">
+                            {formatTokens(premiumTokensSaved)}
+                          </span>{' '}
+                          premium tokens today
+                        </p>
+                        <p className="mt-1 text-xs text-[#4C6B62]">
+                          {freeRequests.toLocaleString()} free-tier{' '}
+                          {freeRequests === 1 ? 'request' : 'requests'} and{' '}
+                          {premiumRequests.toLocaleString()} premium{' '}
+                          {premiumRequests === 1 ? 'request' : 'requests'} recorded today (
+                          {formatTokens(tierTotalTokens)} total tokens).
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-base font-bold leading-snug text-[#20362F]">
+                          No usage recorded today yet
+                        </p>
+                        <p className="mt-1 text-xs text-[#4C6B62]">
+                          Free-model savings will appear here after your first request. Routine
+                          prompts run on free models automatically so your premium allowance lasts
+                          longer.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {budgetLevel !== 'normal' && (
                 <div
                   role="status"
@@ -170,9 +215,9 @@ export default function MonitoringDashboard({
                   <span>
                     {budgetLevel === 'exhausted'
                       ? premiumExhausted
-                        ? 'Daily premium token quota is exhausted (100%). Premium approval requests will return HTTP 429 until 00:00 UTC — use Downgrade (Free Tier) or default free-tier chat.'
-                        : `Daily token budget reached (100%). Premium cap utilization is ${premiumQuotaPercent.toFixed(1)}%; free-tier routing remains exempt.`
-                      : `Daily quota utilization is high (${peakBudgetPercent.toFixed(1)}%). Consider using free-tier routing or Downgrade (Free Tier) to conserve premium quota.`}
+                        ? 'Today\u2019s premium allowance is exhausted (100%). Premium requests are paused until 00:00 UTC — use Downgrade (Free Tier) or default free-tier chat.'
+                        : `Today\u2019s allowance reached (100%). Premium allowance utilization is ${premiumQuotaPercent.toFixed(1)}%; free-tier routing remains exempt.`
+                      : `Today\u2019s allowance utilization is high (${peakBudgetPercent.toFixed(1)}%). Consider using free-tier routing or Downgrade (Free Tier) to conserve premium allowance.`}
                   </span>
                 </div>
               )}
@@ -188,7 +233,7 @@ export default function MonitoringDashboard({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] font-medium uppercase tracking-wide text-[#8589A2]">
-                      Daily UTC budget
+                      Today&apos;s allowance (resets 00:00 UTC)
                     </p>
                     {budgetLevel !== 'normal' && (
                       <span
@@ -210,7 +255,7 @@ export default function MonitoringDashboard({
                   <div
                     className="mt-3 h-2 overflow-hidden rounded-full bg-[#EAE7F5]"
                     role="progressbar"
-                    aria-label="Daily UTC token budget used"
+                    aria-label="Today's allowance used"
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(usagePercent)}
@@ -266,7 +311,9 @@ export default function MonitoringDashboard({
                   <p className="mt-2 text-[11px] text-[#8589A2]">
                     {summary.failoverCountAvailable
                       ? `${summary.failoverCount ?? 0} failovers today`
-                      : 'Failover count unavailable'}
+                      : developerMode
+                        ? 'Failover count unavailable'
+                        : 'Automatic failover enabled'}
                   </p>
                 </div>
               </div>
@@ -327,15 +374,17 @@ export default function MonitoringDashboard({
                             style={{ width: `${Math.min(100, pressure)}%` }}
                           />
                         </div>
-                        <p className="mt-2 text-[10px] text-[#8589A2]">
-                          {provider?.source === 'live_headers'
-                            ? 'Live provider headers'
-                            : provider?.source === 'local_ledger'
-                              ? 'Local usage ledger'
-                              : provider?.source === 'throttled_429'
-                                ? `429 cooldown · ${provider.cooldownSeconds}s`
-                                : 'Awaiting provider telemetry'}
-                        </p>
+                        {developerMode && (
+                          <p className="mt-2 text-[10px] text-[#8589A2]">
+                            {provider?.source === 'live_headers'
+                              ? 'Live provider headers'
+                              : provider?.source === 'local_ledger'
+                                ? 'Local usage ledger'
+                                : provider?.source === 'throttled_429'
+                                  ? `429 cooldown · ${provider.cooldownSeconds}s`
+                                  : 'Awaiting provider telemetry'}
+                          </p>
+                        )}
                       </article>
                     );
                   })}
@@ -345,7 +394,7 @@ export default function MonitoringDashboard({
               <div className="mt-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-[#343750]">
-                    Model & tier governance
+                    Usage by model
                   </h3>
                   {hasTierUsage && (
                     <span
@@ -425,7 +474,11 @@ export default function MonitoringDashboard({
                     </div>
 
                     <div className="mt-3 overflow-x-auto rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE]">
-                      <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+                      <table
+                        className={`w-full border-collapse text-left text-xs ${
+                          developerMode ? 'min-w-[600px]' : 'min-w-[480px]'
+                        }`}
+                      >
                         <thead>
                           <tr className="border-b border-[#E9E6F4] text-[#8589A2]">
                             <th className="px-3.5 py-2.5 font-semibold">Model</th>
@@ -433,7 +486,11 @@ export default function MonitoringDashboard({
                             <th className="px-3.5 py-2.5 font-semibold">Tier</th>
                             <th className="px-3.5 py-2.5 text-right font-semibold">Requests</th>
                             <th className="px-3.5 py-2.5 text-right font-semibold">Tokens</th>
-                            <th className="px-3.5 py-2.5 text-right font-semibold">Avg latency</th>
+                            {developerMode && (
+                              <th className="px-3.5 py-2.5 text-right font-semibold">
+                                Avg latency
+                              </th>
+                            )}
                           </tr>
                         </thead>
                         <tbody>
@@ -468,11 +525,13 @@ export default function MonitoringDashboard({
                                 <td className="px-3.5 py-2.5 text-right font-mono font-semibold text-[#2B2E45]">
                                   {formatTokens(row?.tokensToday)}
                                 </td>
-                                <td className="px-3.5 py-2.5 text-right font-mono">
-                                  {row?.avgLatencyMs == null
-                                    ? '—'
-                                    : formatMetric(row.avgLatencyMs, ' ms')}
-                                </td>
+                                {developerMode && (
+                                  <td className="px-3.5 py-2.5 text-right font-mono">
+                                    {row?.avgLatencyMs == null
+                                      ? '—'
+                                      : formatMetric(row.avgLatencyMs, ' ms')}
+                                  </td>
+                                )}
                               </tr>
                             );
                           })}
@@ -483,49 +542,51 @@ export default function MonitoringDashboard({
                 )}
               </div>
 
-              <div className="mt-6 overflow-x-auto">
-                <h3 className="mb-3 text-sm font-bold text-[#343750]">
-                  Performance by provider
-                </h3>
-                <table className="w-full min-w-[560px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E9E6F4] text-[#8589A2]">
-                      <th className="px-3 py-2 font-semibold">Provider</th>
-                      <th className="px-3 py-2 font-semibold">Avg latency</th>
-                      <th className="px-3 py-2 font-semibold">Avg TTFT</th>
-                      <th className="px-3 py-2 font-semibold">Tokens / sec</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {providers.map((provider) => (
-                      <tr
-                        key={provider.provider}
-                        className="border-b border-[#F1EEF7] text-[#555975]"
-                      >
-                        <th className="px-3 py-2.5 font-semibold">
-                          {providerLabel(provider.provider)}
-                        </th>
-                        <td className="px-3 py-2.5">
-                          {formatMetric(provider.avgLatencyMs, ' ms')}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {formatMetric(provider.avgTtftMs, ' ms')}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {formatMetric(provider.avgTokensPerSec)}
-                        </td>
+              {developerMode && (
+                <div className="mt-6 overflow-x-auto">
+                  <h3 className="mb-3 text-sm font-bold text-[#343750]">
+                    Performance by provider
+                  </h3>
+                  <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E9E6F4] text-[#8589A2]">
+                        <th className="px-3 py-2 font-semibold">Provider</th>
+                        <th className="px-3 py-2 font-semibold">Avg latency</th>
+                        <th className="px-3 py-2 font-semibold">Avg TTFT</th>
+                        <th className="px-3 py-2 font-semibold">Tokens / sec</th>
                       </tr>
-                    ))}
-                    {providers.length === 0 && (
-                      <tr>
-                        <td colSpan="4" className="px-3 py-5 text-center text-[#8589A2]">
-                          No provider telemetry has been recorded today.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {providers.map((provider) => (
+                        <tr
+                          key={provider.provider}
+                          className="border-b border-[#F1EEF7] text-[#555975]"
+                        >
+                          <th className="px-3 py-2.5 font-semibold">
+                            {providerLabel(provider.provider)}
+                          </th>
+                          <td className="px-3 py-2.5">
+                            {formatMetric(provider.avgLatencyMs, ' ms')}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {formatMetric(provider.avgTtftMs, ' ms')}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {formatMetric(provider.avgTokensPerSec)}
+                          </td>
+                        </tr>
+                      ))}
+                      {providers.length === 0 && (
+                        <tr>
+                          <td colSpan="4" className="px-3 py-5 text-center text-[#8589A2]">
+                            No provider telemetry has been recorded today.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </>
           ) : !error ? (
             <p className="mt-6 rounded-xl bg-[#FAF9FD] px-4 py-6 text-center text-sm text-[#767A96]">
@@ -534,49 +595,51 @@ export default function MonitoringDashboard({
           ) : null}
         </section>
 
-        <details className="group rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
-          <summary className="cursor-pointer list-none text-sm font-bold text-[#2B2E45]">
-            <span className="flex items-center justify-between gap-3">
-              Quota & Telemetry Guard (WCM-30) · Developer panel
-              <span className="text-xs font-medium text-[#767A96] group-open:hidden">
-                Expand
+        {developerMode && (
+          <details className="group rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
+            <summary className="cursor-pointer list-none text-sm font-bold text-[#2B2E45]">
+              <span className="flex items-center justify-between gap-3">
+                Quota &amp; Telemetry Guard (WCM-30) · Developer panel
+                <span className="text-xs font-medium text-[#767A96] group-open:hidden">
+                  Expand
+                </span>
+                <span className="hidden text-xs font-medium text-[#767A96] group-open:inline">
+                  Collapse
+                </span>
               </span>
-              <span className="hidden text-xs font-medium text-[#767A96] group-open:inline">
-                Collapse
-              </span>
-            </span>
-          </summary>
-          <p className="mt-3 text-xs text-[#767A96]">
-            Runs a guarded call (500 estimated tokens) and enforces HTTP 429 when the daily token budget is exhausted.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2.5">
-            <input
-              type="text"
-              value={quotaPrompt}
-              onChange={(event) => setQuotaPrompt(event.target.value)}
-              aria-label="Quota guard test prompt"
-              className="min-w-[220px] flex-1 rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={quotaBusy || !quotaPrompt.trim()}
-              onClick={onRunQuotaTest}
-              className="cursor-pointer rounded-full bg-[#3A3E59] px-5 py-2 text-xs font-semibold text-white hover:bg-[#4B5072] disabled:opacity-45"
-            >
-              {quotaBusy ? 'Running…' : 'Run Guarded Mock'}
-            </button>
-          </div>
-          {quotaError && (
-            <div role="alert" className="mt-4 rounded-xl border border-[#F5C6CB] bg-[#FFF5F5] px-3.5 py-2.5 text-xs font-medium text-[#B84752]">
-              {quotaError}
+            </summary>
+            <p className="mt-3 text-xs text-[#767A96]">
+              Runs a guarded call (500 estimated tokens) and enforces HTTP 429 when the daily token budget is exhausted.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2.5">
+              <input
+                type="text"
+                value={quotaPrompt}
+                onChange={(event) => setQuotaPrompt(event.target.value)}
+                aria-label="Quota guard test prompt"
+                className="min-w-[220px] flex-1 rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={quotaBusy || !quotaPrompt.trim()}
+                onClick={onRunQuotaTest}
+                className="cursor-pointer rounded-full bg-[#3A3E59] px-5 py-2 text-xs font-semibold text-white hover:bg-[#4B5072] disabled:opacity-45"
+              >
+                {quotaBusy ? 'Running…' : 'Run Guarded Mock'}
+              </button>
             </div>
-          )}
-          {quotaResult && (
-            <pre className="mt-4 overflow-x-auto rounded-2xl border border-[#E9E6F4] bg-[#FAF9FD] p-4 font-mono text-xs text-[#3C405B]">
-              {JSON.stringify(quotaResult, null, 2)}
-            </pre>
-          )}
-        </details>
+            {quotaError && (
+              <div role="alert" className="mt-4 rounded-xl border border-[#F5C6CB] bg-[#FFF5F5] px-3.5 py-2.5 text-xs font-medium text-[#B84752]">
+                {quotaError}
+              </div>
+            )}
+            {quotaResult && (
+              <pre className="mt-4 overflow-x-auto rounded-2xl border border-[#E9E6F4] bg-[#FAF9FD] p-4 font-mono text-xs text-[#3C405B]">
+                {JSON.stringify(quotaResult, null, 2)}
+              </pre>
+            )}
+          </details>
+        )}
       </div>
     </div>
   );

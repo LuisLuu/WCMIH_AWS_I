@@ -21,10 +21,32 @@ function formatDocumentType(sourceType) {
   return String(sourceType).toUpperCase();
 }
 
+const DEVELOPER_MODE_STORAGE_KEY = 'projectv.developerMode';
+
+function readInitialDeveloperMode() {
+  try {
+    return window.localStorage.getItem(DEVELOPER_MODE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
   const [progressionStyle, setProgressionStyle] = useState('terminal');
+  const [developerMode, setDeveloperMode] = useState(readInitialDeveloperMode);
   const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        DEVELOPER_MODE_STORAGE_KEY,
+        developerMode ? 'true' : 'false'
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [developerMode]);
   
   // Knowledge Vault state
   const [documents, setDocuments] = useState([]);
@@ -183,6 +205,8 @@ function AuthenticatedWorkspace({ health }) {
       onSelectView={setActiveView}
       progressionStyle={progressionStyle}
       onChangeProgressionStyle={setProgressionStyle}
+      developerMode={developerMode}
+      onToggleDeveloperMode={() => setDeveloperMode((prev) => !prev)}
       telemetryRefreshKey={telemetryRefreshKey}
     >
       {activeView === 'chat' && (
@@ -200,21 +224,50 @@ function AuthenticatedWorkspace({ health }) {
           <p className="mt-1 text-xs text-[#767A96]">
             Configure default Progression display style and agent routing preferences.
           </p>
-          <div className="mt-5 flex items-center justify-between rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3">
-            <div>
-              <div className="text-sm font-semibold text-[#2B2E45]">Default Progression View</div>
-              <div className="text-xs text-[#7D829C]">
-                Switch between Terminal Logs (v1) and Interactive Office Map (v2).
+          <div className="mt-5 space-y-3">
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3">
+              <div>
+                <div className="text-sm font-semibold text-[#2B2E45]">Default Progression View</div>
+                <div className="text-xs text-[#7D829C]">
+                  Switch between Terminal Logs (v1) and Interactive Office Map (v2).
+                </div>
               </div>
+              <select
+                value={progressionStyle}
+                onChange={(e) => setProgressionStyle(e.target.value)}
+                className="rounded-xl border border-[#DFDCEB] bg-white px-3 py-1.5 text-xs font-semibold text-[#2B2E45]"
+              >
+                <option value="terminal">Terminal Logs (v1)</option>
+                <option value="office">Office Map (v2)</option>
+              </select>
             </div>
-            <select
-              value={progressionStyle}
-              onChange={(e) => setProgressionStyle(e.target.value)}
-              className="rounded-xl border border-[#DFDCEB] bg-white px-3 py-1.5 text-xs font-semibold text-[#2B2E45]"
-            >
-              <option value="terminal">Terminal Logs (v1)</option>
-              <option value="office">Office Map (v2)</option>
-            </select>
+
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3">
+              <div>
+                <div className="text-sm font-semibold text-[#2B2E45]">Developer Mode</div>
+                <div className="text-xs text-[#7D829C]">
+                  Show engineering metrics (latency, TTFT, tokens/sec), provider header sources, and the WCM-30 quota guard test panel.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={developerMode}
+                aria-label="Toggle Developer Mode"
+                onClick={() => setDeveloperMode((prev) => !prev)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                  developerMode
+                    ? 'border-[#6A63C9] bg-[#7770D6]'
+                    : 'border-[#D8D4EA] bg-[#EAE7F5]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    developerMode ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -319,6 +372,7 @@ function AuthenticatedWorkspace({ health }) {
 
       {activeView === 'quota' && (
         <MonitoringDashboard
+          developerMode={developerMode}
           quotaPrompt={quotaPrompt}
           setQuotaPrompt={setQuotaPrompt}
           quotaBusy={quotaBusy}
