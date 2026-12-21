@@ -4,6 +4,7 @@ import { useAuth } from './context/AuthContext.jsx';
 import { SessionProvider } from './context/SessionContext.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import ChatArena from './pages/ChatArena.jsx';
+import DebugConsole from './pages/DebugConsole.jsx';
 import WorkspaceShell from './layouts/WorkspaceShell.jsx';
 import MonitoringDashboard from './components/MonitoringDashboard.jsx';
 import { apiRequest } from './services/api.js';
@@ -584,7 +585,10 @@ export default function App() {
       .then((data) => setHealth(`${data.status} — ${data.message}`))
       .catch(() => setHealth('Offline (Cannot reach API)'));
   }, []);
-
+// WCM-58: Preserve the original five-tab MVP console at /debug.
+if (window.location.pathname === '/debug') {
+  return <DebugConsole />;
+}
   if (!authChecked) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#F6F4FB] text-sm text-[#6B708C]">
