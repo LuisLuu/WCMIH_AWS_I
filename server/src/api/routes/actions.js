@@ -13,8 +13,22 @@ import {
   reserveQuota
 } from "../../services/quotaGuard.js";
 import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
+import { formatStreamError } from "../../streaming/streamErrorFormatter.js";
 
 const DEFAULT_PREMIUM_ESTIMATED_TOKENS = 500;
+// pending_action_status enum in 005_pending_actions_and_quota.sql allows:
+// 'PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'.
+export const TERMINAL_FAILURE_ACTION_STATUS = "EXPIRED";
+
+export function isSnapshotAwaitingApproval(snapshot) {
+  return Boolean(
+    snapshot?.tasks?.some(
+      (task) =>
+        task.name === "human_approval_node" &&
+        (task.interrupts?.length ?? 0) > 0
+    )
+  );
+}
 
 const validDecisions = new Set([
   "APPROVE",
@@ -43,9 +57,18 @@ export function isBillablePremiumSpan(
 }
 
 export function createActionsRouter({
-  getGraph: resolveGraph = getGraph
+  getGraph: resolveGraph = getGraph,
+  db = pool,
+  quota = {
+    reserveQuota,
+    reconcileQuota,
+    releaseQuota
+  }
 } = {}) {
   const router = express.Router();
+  const reserveUserQuota = quota?.reserveQuota ?? reserveQuota;
+  const reconcileUserQuota = quota?.reconcileQuota ?? reconcileQuota;
+  const releaseUserQuota = quota?.releaseQuota ?? releaseQuota;
 
   router.post("/:actionId/decide", async (req, res) => {
   const { actionId } = req.params;
@@ -78,9 +101,11 @@ export function createActionsRouter({
   let reservedQuotaTokens = 0;
   let reservedQuotaModel = null;
   let quotaSettled = false;
+  let graphInvokeAttempted = false;
+  let lockedActionId = null;
 
   try {
-    client = await pool.connect();
+    client = await db.connect();
     await client.query("BEGIN");
 
     const { rows } = await client.query(
@@ -104,18 +129,27 @@ export function createActionsRouter({
     }
 
     const action = rows[0];
+    lockedActionId = action.id;
 
     if (action.status !== "PENDING") {
       await client.query("ROLLBACK");
       return res.status(409).json({
-        error: "Action already resolved"
+        error: "Action already resolved",
+        actionResolved: true
       });
     }
 
     if (new Date(action.expires_at).getTime() <= Date.now()) {
-      await client.query("ROLLBACK");
+      await client.query(
+        `UPDATE pending_actions
+         SET status = $1, resolved_at = CURRENT_TIMESTAMP
+         WHERE id = $2 AND status = 'PENDING'`,
+        [TERMINAL_FAILURE_ACTION_STATUS, actionId]
+      );
+      await client.query("COMMIT");
       return res.status(409).json({
-        error: "Action expired"
+        error: "Action expired",
+        actionResolved: true
       });
     }
 
@@ -129,16 +163,19 @@ export function createActionsRouter({
 
     const snapshot = await graph.getState(config);
 
-    const awaitingApproval = snapshot.tasks?.some(
-      (task) =>
-        task.name === "human_approval_node" &&
-        (task.interrupts?.length ?? 0) > 0
-    );
+    const awaitingApproval = isSnapshotAwaitingApproval(snapshot);
 
     if (!awaitingApproval) {
-      await client.query("ROLLBACK");
+      await client.query(
+        `UPDATE pending_actions
+         SET status = $1, resolved_at = CURRENT_TIMESTAMP
+         WHERE id = $2 AND status = 'PENDING'`,
+        [TERMINAL_FAILURE_ACTION_STATUS, actionId]
+      );
+      await client.query("COMMIT");
       return res.status(409).json({
-        error: "Workflow is not awaiting approval"
+        error: "Workflow is not awaiting approval",
+        actionResolved: true
       });
     }
 
@@ -167,7 +204,7 @@ export function createActionsRouter({
           ? action.estimated_tokens
           : DEFAULT_PREMIUM_ESTIMATED_TOKENS;
 
-      const reservation = await reserveQuota({
+      const reservation = await reserveUserQuota({
         userId,
         provider: quotaProvider,
         modelName: quotaModelName,
@@ -198,6 +235,7 @@ export function createActionsRouter({
     const capturedSpans = [];
     const invokeStartedAt = performance.now();
 
+    graphInvokeAttempted = true;
     const result = await withTraceSpanHandler(
       (span) => {
         if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
@@ -391,7 +429,7 @@ export function createActionsRouter({
     if (reservedQuotaTokens > 0 && reservedQuotaModel && !quotaSettled) {
       quotaSettled = true;
       if (sawUsageSpan) {
-        await reconcileQuota({
+        await reconcileUserQuota({
           userId,
           modelName: reservedQuotaModel,
           reservedTokens: reservedQuotaTokens,
@@ -428,7 +466,7 @@ export function createActionsRouter({
 
     if (reservedQuotaTokens > 0 && reservedQuotaModel && !quotaSettled) {
       quotaSettled = true;
-      await releaseQuota({
+      await releaseUserQuota({
         userId,
         modelName: reservedQuotaModel,
         tokens: reservedQuotaTokens
@@ -440,10 +478,49 @@ export function createActionsRouter({
       );
     }
 
+    let actionResolved = false;
+    if (graphInvokeAttempted && lockedActionId) {
+      try {
+        await db.query(
+          `UPDATE pending_actions
+           SET status = $1, resolved_at = CURRENT_TIMESTAMP
+           WHERE id = $2 AND status = 'PENDING'`,
+          [TERMINAL_FAILURE_ACTION_STATUS, lockedActionId]
+        );
+        actionResolved = true;
+      } catch (reconcileErr) {
+        console.error(
+          "[WCM-88] Failed to mark pending action terminal after invoke failure:",
+          reconcileErr.message
+        );
+      }
+    }
+
     console.error("Approval workflow failed:", error);
 
+    const formatted = formatStreamError(error);
+    if (
+      formatted.code === "PROVIDER_UNAVAILABLE" ||
+      formatted.code === "RATE_LIMIT_EXCEEDED"
+    ) {
+      return res.status(503).json({
+        error: "PROVIDER_UNAVAILABLE",
+        code: formatted.code,
+        message:
+          "Our AI providers are very busy right now. Please try again in a moment.",
+        retryable: true,
+        actionResolved
+      });
+    }
+
     return res.status(500).json({
-      error: "Approval processing failed"
+      error: "Approval processing failed",
+      code: "APPROVAL_EXECUTION_FAILED",
+      message: actionResolved
+        ? "Could not complete this request because execution failed. Please try sending your message again."
+        : "Approval processing failed.",
+      retryable: actionResolved,
+      actionResolved
     });
   } finally {
     client?.release();

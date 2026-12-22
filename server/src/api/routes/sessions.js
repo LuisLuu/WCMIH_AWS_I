@@ -2,6 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { pool } from "../../config/db.js";
 import { getGraphRuntime } from "../../agents/graphRuntime.js";
+import {
+  isSnapshotAwaitingApproval,
+  TERMINAL_FAILURE_ACTION_STATUS
+} from "./actions.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -227,11 +231,6 @@ export function createSessionsRouter({
         return res.status(404).json({ error: "SESSION_NOT_FOUND" });
       }
 
-      const { graph } = await loadGraphRuntime();
-      const snapshot = await graph.getState({
-        configurable: { thread_id: sessionId },
-      });
-
       const pendingActions = await db.query(
         `SELECT id, session_id, action_type, target_agent, status,
            action_payload, supervisor_state, estimated_tokens,
@@ -266,19 +265,67 @@ export function createSessionsRouter({
         }
       }
 
-      if (messages.length === 0) {
+      let snapshot = null;
+      const needsSnapshot = pendingActions.rows.length > 0 || messages.length === 0;
+      if (needsSnapshot) {
+        try {
+          const { graph } = await loadGraphRuntime();
+          snapshot = await graph.getState({
+            configurable: { thread_id: sessionId },
+          });
+        } catch (err) {
+          if (db === pool) {
+            console.warn(
+              "[sessions] Graph state lookup failed during hydration:",
+              err.message
+            );
+          }
+        }
+      }
+
+      if (messages.length === 0 && snapshot) {
         messages = getMessages(snapshot?.values);
       }
 
+      let activePendingRows = pendingActions.rows;
+      if (
+        activePendingRows.length > 0 &&
+        snapshot &&
+        Array.isArray(snapshot.tasks) &&
+        !isSnapshotAwaitingApproval(snapshot)
+      ) {
+        const staleIds = activePendingRows
+          .map((row) => row.id)
+          .filter(Boolean);
+        if (staleIds.length > 0) {
+          try {
+            await db.query(
+              `UPDATE pending_actions
+               SET status = $1, resolved_at = CURRENT_TIMESTAMP
+               WHERE id = ANY($2::uuid[]) AND user_id = $3 AND status = 'PENDING'`,
+              [TERMINAL_FAILURE_ACTION_STATUS, staleIds, userId]
+            );
+          } catch (reconcileErr) {
+            if (db === pool) {
+              console.warn(
+                "[sessions] Failed to reconcile stale pending actions:",
+                reconcileErr.message
+              );
+            }
+          }
+        }
+        activePendingRows = [];
+      }
+
       const latestPending =
-        pendingActions.rows.length > 0
-          ? pendingActions.rows[pendingActions.rows.length - 1]
+        activePendingRows.length > 0
+          ? activePendingRows[activePendingRows.length - 1]
           : null;
 
       return res.json({
         session: rows[0],
         messages,
-        pendingActions: pendingActions.rows,
+        pendingActions: activePendingRows,
         pendingApproval: formatPendingApproval(
           latestPending,
           sessionId,

@@ -37,6 +37,12 @@ function findRateLimit(error) {
   return null;
 }
 
+const PROVIDER_UNAVAILABLE_CODE_RE =
+  /^(?:PROVIDER_UNAVAILABLE|SERVICE_UNAVAILABLE|UNAVAILABLE|OVERLOADED)$/;
+
+const PROVIDER_UNAVAILABLE_MESSAGE_RE =
+  /\b503\b|service unavailable|provider_unavailable|high demand|overloaded|temporarily unavailable/i;
+
 function findProviderError(error) {
   const visited = new Set();
   let current = error;
@@ -53,8 +59,20 @@ function findProviderError(error) {
       return { status, code: current.code };
     }
 
+    const upperCode = String(current.code ?? "").trim().toUpperCase();
+    if (upperCode && PROVIDER_UNAVAILABLE_CODE_RE.test(upperCode)) {
+      return { status: 503, code: upperCode };
+    }
+
     if (current.message === "NO_AI_PROVIDER_CONFIGURED") {
       return { code: "NO_AI_PROVIDER_CONFIGURED" };
+    }
+
+    if (
+      typeof current.message === "string" &&
+      PROVIDER_UNAVAILABLE_MESSAGE_RE.test(current.message)
+    ) {
+      return { status: 503, code: "PROVIDER_UNAVAILABLE" };
     }
 
     current = current.cause;
@@ -106,7 +124,12 @@ export function getStreamErrorDiagnostics(error) {
   return diagnostics;
 }
 
-export function formatFailoverEvent(error, fromProvider, toProvider) {
+export function formatFailoverEvent(
+  error,
+  fromProvider,
+  toProvider,
+  { fromModel = null, toModel = null } = {}
+) {
   const rateLimit = findRateLimit(error);
   const providerError = findProviderError(error);
   const status = rateLimit
@@ -116,6 +139,8 @@ export function formatFailoverEvent(error, fromProvider, toProvider) {
   return {
     fromProvider,
     toProvider,
+    ...(fromModel ? { fromModel } : {}),
+    ...(toModel ? { toModel } : {}),
     reason: status === 429 ? "rate_limit" : "provider_unavailable",
     status: Number.isInteger(status) ? status : null,
     retrying: true
@@ -235,8 +260,11 @@ export function formatStreamError(error) {
   if (providerError?.status >= 500) {
     return {
       code: "PROVIDER_UNAVAILABLE",
-      status: 502,
-      message: "The AI provider is temporarily unavailable. Please try again.",
+      status: providerError.status === 503 ? 503 : 502,
+      message:
+        providerError.status === 503
+          ? "Our AI providers are very busy right now. Please try again in a moment."
+          : "The AI provider is temporarily unavailable. Please try again.",
       retryable: true
     };
   }

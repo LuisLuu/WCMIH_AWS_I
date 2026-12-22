@@ -20,11 +20,36 @@ export const PREMIUM_PROVIDER_MODELS = Object.freeze({
   gemini: "gemini-3-flash-preview"
 });
 
+export const FREE_FALLBACK_MODELS = Object.freeze({
+  groq: Object.freeze(["llama-3.1-8b-instant"]),
+  openrouter: Object.freeze(["google/gemma-3-27b-it:free", "openrouter/free"]),
+  gemini: Object.freeze(["gemini-2.5-flash-lite", "gemini-2.5-flash"])
+});
+
+export const PREMIUM_FALLBACK_MODELS = Object.freeze({
+  groq: Object.freeze(["llama-3.3-70b-versatile"]),
+  openrouter: Object.freeze([]),
+  gemini: Object.freeze(["gemini-2.5-pro"])
+});
+
 const PREMIUM_MODEL_ENV = Object.freeze({
   groq: "GROQ_PREMIUM_MODEL",
   openrouter: "OPENROUTER_PREMIUM_MODEL",
   gemini: "GEMINI_PREMIUM_MODEL"
 });
+
+export function resolveFallbackModelNames(providerName, tier = "free") {
+  const key = String(providerName || "").trim().toLowerCase();
+  const primary = String(resolveProviderModelName(key, tier) || "").trim().toLowerCase();
+  const candidates =
+    normalizeModelTier(tier) === "premium"
+      ? PREMIUM_FALLBACK_MODELS[key] || []
+      : FREE_FALLBACK_MODELS[key] || [];
+  return candidates.filter((name) => {
+    const trimmed = String(name || "").trim();
+    return Boolean(trimmed) && trimmed.toLowerCase() !== primary;
+  });
+}
 
 export function normalizeModelTier(targetModel) {
   return String(targetModel || "").trim().toLowerCase() === "premium"
@@ -49,12 +74,15 @@ export function resolveUsageTier({ tier = null, modelName = null } = {}) {
 
   if (candidateModel) {
     const premiumNames = new Set(
-      Object.keys(PREMIUM_PROVIDER_MODELS)
-        .map((providerKey) => {
+      [
+        ...Object.keys(PREMIUM_PROVIDER_MODELS).map((providerKey) => {
           const envOverride = process.env[PREMIUM_MODEL_ENV[providerKey]]?.trim();
           return (envOverride || PREMIUM_PROVIDER_MODELS[providerKey] || "").toLowerCase();
-        })
-        .filter(Boolean)
+        }),
+        ...Object.values(PREMIUM_FALLBACK_MODELS)
+          .flat()
+          .map((name) => String(name || "").trim().toLowerCase())
+      ].filter(Boolean)
     );
     if (premiumNames.has(candidateModel)) {
       return "premium";
@@ -69,7 +97,10 @@ export function resolveUsageTier({ tier = null, modelName = null } = {}) {
 
   if (candidateModel) {
     const freeNames = new Set(
-      Object.values(LIVE_PROVIDER_MODELS)
+      [
+        ...Object.values(LIVE_PROVIDER_MODELS),
+        ...Object.values(FREE_FALLBACK_MODELS).flat()
+      ]
         .map((name) => String(name || "").trim().toLowerCase())
         .filter(Boolean)
     );
@@ -214,13 +245,16 @@ export function getSystemApiKey(provider) {
   return undefined;
 }
 
-async function getConfiguredModels(userId, tier = "free") {
+export async function getConfiguredModels(userId, tier = "free") {
   const resolvedTier = normalizeModelTier(tier);
   const byokModels = [];
   const systemModels = [];
+  const byokFallbacks = [];
+  const systemFallbacks = [];
 
   for (const provider of PROVIDERS) {
     const modelName = resolveProviderModelName(provider.name, resolvedTier);
+    const fallbackModelNames = resolveFallbackModelNames(provider.name, resolvedTier);
     const aliases = getProviderAliases(provider.name);
     let userApiKey = null;
     if (userId) {
@@ -237,6 +271,15 @@ async function getConfiguredModels(userId, tier = "free") {
         tier: resolvedTier,
         model: provider.create(userApiKey, modelName)
       });
+      for (const fallbackModelName of fallbackModelNames) {
+        byokFallbacks.push({
+          provider: provider.name,
+          modelName: fallbackModelName,
+          tier: resolvedTier,
+          isFallbackModel: true,
+          model: provider.create(userApiKey, fallbackModelName)
+        });
+      }
     }
 
     const systemApiKey = getSystemApiKey(provider.name);
@@ -247,18 +290,29 @@ async function getConfiguredModels(userId, tier = "free") {
         tier: resolvedTier,
         model: provider.create(systemApiKey, modelName)
       });
+      for (const fallbackModelName of fallbackModelNames) {
+        systemFallbacks.push({
+          provider: provider.name,
+          modelName: fallbackModelName,
+          tier: resolvedTier,
+          isFallbackModel: true,
+          model: provider.create(systemApiKey, fallbackModelName)
+        });
+      }
     }
   }
 
-  const configured = [...byokModels, ...systemModels];
-  if (configured.length === 0) {
+  const primaryConfigured = [...byokModels, ...systemModels];
+  const fallbackConfigured = [...byokFallbacks, ...systemFallbacks];
+  if (primaryConfigured.length === 0) {
     throw new Error("NO_AI_PROVIDER_CONFIGURED");
   }
 
-  return prioritizeProviders(
-    configured,
-    providerPreferenceContext.getStore()
-  );
+  const preferred = providerPreferenceContext.getStore();
+  return [
+    ...prioritizeProviders(primaryConfigured, preferred),
+    ...prioritizeProviders(fallbackConfigured, preferred)
+  ];
 }
 
 export function extractProviderUsage(response) {
@@ -482,7 +536,9 @@ export async function recordProviderUsage({
   } else if (typeof responseModel === "string") {
     const groqModels = new Set([
       resolveProviderModelName("groq", "free").toLowerCase(),
-      resolveProviderModelName("groq", "premium").toLowerCase()
+      resolveProviderModelName("groq", "premium").toLowerCase(),
+      ...FREE_FALLBACK_MODELS.groq.map((m) => m.toLowerCase()),
+      ...PREMIUM_FALLBACK_MODELS.groq.map((m) => m.toLowerCase())
     ]);
     if (groqModels.has(responseModel.toLowerCase())) {
       actualProvider = "groq";

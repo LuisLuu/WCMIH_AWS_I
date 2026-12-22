@@ -21,6 +21,12 @@ export function withFailoverEventHandler(handler, operation) {
   return failoverEventContext.run(handler, operation);
 }
 
+const RETRYABLE_PROVIDER_CODE_RE =
+  /RATE_LIMIT|RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|PROVIDER_UNAVAILABLE|SERVICE_UNAVAILABLE|UNAVAILABLE|OVERLOADED|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ECONNABORTED|EPIPE|ERR_STREAM_PREMATURE_CLOSE|UND_ERR_SOCKET|UND_ERR_BODY_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT/;
+
+const RETRYABLE_PROVIDER_MESSAGE_RE =
+  /\b503\b|service unavailable|provider_unavailable|high demand|overloaded|temporarily unavailable/i;
+
 export function getProviderError(error) {
   if (!error || typeof error !== "object" || isAbortError(error)) {
     return null;
@@ -37,12 +43,21 @@ export function getProviderError(error) {
       current.status ?? current.statusCode ?? current.response?.status
     );
     const code = String(current.code ?? "").toUpperCase();
+    const message = String(current.message ?? "");
     if (
       (Number.isInteger(status) && [408, 425, 429].includes(status)) ||
       (Number.isInteger(status) && status >= 500 && status <= 599) ||
-      /RATE_LIMIT|RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ECONNABORTED|EPIPE|ERR_STREAM_PREMATURE_CLOSE|UND_ERR_SOCKET|UND_ERR_BODY_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT/.test(code)
+      RETRYABLE_PROVIDER_CODE_RE.test(code) ||
+      RETRYABLE_PROVIDER_MESSAGE_RE.test(message)
     ) {
-      return { status: Number.isInteger(status) ? status : null, code };
+      return {
+        status: Number.isInteger(status)
+          ? status
+          : RETRYABLE_PROVIDER_MESSAGE_RE.test(message) || /UNAVAILABLE|OVERLOADED/.test(code)
+            ? 503
+            : null,
+        code: code || (RETRYABLE_PROVIDER_MESSAGE_RE.test(message) ? "PROVIDER_UNAVAILABLE" : "")
+      };
     }
 
     if (isTransientStreamError(current)) {
@@ -98,7 +113,11 @@ export async function executeWithProviderFailover({
         await handler(formatFailoverEvent(
           error,
           provider.provider,
-          nextProvider.provider
+          nextProvider.provider,
+          {
+            fromModel: provider.modelName || null,
+            toModel: nextProvider.modelName || null
+          }
         ));
       }
     }

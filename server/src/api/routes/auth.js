@@ -9,6 +9,64 @@ const OAUTH_STATE_COOKIE_NAME = 'oauth_state';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const GITHUB_USER_AGENT = 'Project-V';
 
+export const DB_UNAVAILABLE_USER_MESSAGE =
+  "We can't reach our servers right now. Please try again in a moment.";
+
+const DB_UNAVAILABLE_CODES = new Set([
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'ECONNRESET',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  '57P01',
+  '57P02',
+  '57P03',
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '08007',
+  '08P01',
+  '53300',
+]);
+
+const DB_UNAVAILABLE_MESSAGE_RE =
+  /econnrefused|etimedout|timeout exceeded when trying to connect|connection terminated|cannot connect now|the database system is starting up|terminating connection due to administrator command|sorry, too many clients/i;
+
+export function isDbUnavailableError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const queue = [err];
+  const visited = new Set();
+
+  while (queue.length > 0 && visited.size < 10) {
+    const current = queue.shift();
+    if (!current || typeof current !== 'object' || visited.has(current)) continue;
+    visited.add(current);
+
+    const code = String(current.code ?? '').trim().toUpperCase();
+    if (code && DB_UNAVAILABLE_CODES.has(code)) {
+      return true;
+    }
+
+    const message = String(current.message ?? '');
+    if (message && DB_UNAVAILABLE_MESSAGE_RE.test(message)) {
+      return true;
+    }
+
+    if (current.cause) queue.push(current.cause);
+    if (Array.isArray(current.errors)) {
+      for (const nested of current.errors) {
+        queue.push(nested);
+      }
+    }
+  }
+
+  return false;
+}
+
 const authRateLimit = createRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: Number(process.env.AUTH_RATE_LIMIT_MAX || 30),
@@ -503,6 +561,12 @@ export function createAuthRouter({
       return issueAuthSession(res, user, 201, env);
     } catch (err) {
       console.error('[auth/register] Error:', err);
+      if (isDbUnavailableError(err)) {
+        return res.status(503).json({
+          error: DB_UNAVAILABLE_USER_MESSAGE,
+          code: 'SERVICE_UNAVAILABLE',
+        });
+      }
       return res.status(500).json({ error: 'Failed to register user' });
     }
   });
@@ -533,6 +597,12 @@ export function createAuthRouter({
       return issueAuthSession(res, user, 200, env);
     } catch (err) {
       console.error('[auth/login] Error:', err);
+      if (isDbUnavailableError(err)) {
+        return res.status(503).json({
+          error: DB_UNAVAILABLE_USER_MESSAGE,
+          code: 'SERVICE_UNAVAILABLE',
+        });
+      }
       return res.status(500).json({ error: 'Failed to authenticate user' });
     }
   });
@@ -561,6 +631,12 @@ export function createAuthRouter({
       return res.json({ user: sanitizeUser(result.rows[0]) });
     } catch (err) {
       console.error('[auth/me] Error:', err);
+      if (isDbUnavailableError(err)) {
+        return res.status(503).json({
+          error: DB_UNAVAILABLE_USER_MESSAGE,
+          code: 'SERVICE_UNAVAILABLE',
+        });
+      }
       return res.status(500).json({ error: 'Failed to load user profile' });
     }
   });
@@ -610,6 +686,12 @@ export function createAuthRouter({
       return issueAuthSession(res, user, 200, env);
     } catch (err) {
       console.error('[auth/demo-token] Error:', err);
+      if (isDbUnavailableError(err)) {
+        return res.status(503).json({
+          error: DB_UNAVAILABLE_USER_MESSAGE,
+          code: 'SERVICE_UNAVAILABLE',
+        });
+      }
       return res.status(500).json({ error: 'Failed to issue demo token' });
     }
   });
