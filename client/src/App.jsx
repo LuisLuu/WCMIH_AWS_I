@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useAuth } from './context/AuthContext.jsx';
 import { SessionProvider } from './context/SessionContext.jsx';
@@ -69,6 +69,39 @@ function readInitialRoutingPreference() {
   }
 }
 
+function useTelemetrySummary() {
+  const [summary, setSummary] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const requestSeqRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    try {
+      const data = await apiRequest('/api/telemetry/summary');
+      if (seq !== requestSeqRef.current) return data;
+      setSummary(data);
+      setError('');
+      return data;
+    } catch (requestError) {
+      if (seq !== requestSeqRef.current) return null;
+      setError(requestError.message || 'Telemetry summary could not be loaded.');
+      return null;
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  return { summary, loading, error, refresh };
+}
+
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
   const [progressionStyle, setProgressionStyle] = useState('terminal');
@@ -76,7 +109,8 @@ function AuthenticatedWorkspace({ health }) {
     readInitialRoutingPreference
   );
   const [developerMode, setDeveloperMode] = useState(readInitialDeveloperMode);
-  const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
+  const [keysRefreshKey, setKeysRefreshKey] = useState(0);
+  const telemetry = useTelemetrySummary();
 
   useEffect(() => {
     try {
@@ -192,6 +226,7 @@ function AuthenticatedWorkspace({ health }) {
     } catch (err) {
       if (err.status === 429) {
         setQuotaError(`QUOTA BLOCKED (429): ${err.data?.reason || err.message}`);
+        handleUsageUpdated();
       } else {
         setQuotaError(err.message);
       }
@@ -223,6 +258,7 @@ function AuthenticatedWorkspace({ health }) {
       setKeyMsg(`Saved API key for ${keyProvider}.`);
       setKeyValue('');
       await loadKeys();
+      setKeysRefreshKey((k) => k + 1);
       handleUsageUpdated();
     } catch (err) {
       setKeyError(err.message);
@@ -238,6 +274,7 @@ function AuthenticatedWorkspace({ health }) {
       });
       setKeyMsg(`Removed key for ${providerName}`);
       await loadKeys();
+      setKeysRefreshKey((k) => k + 1);
       handleUsageUpdated();
     } catch (err) {
       setKeyError(err.message);
@@ -245,7 +282,7 @@ function AuthenticatedWorkspace({ health }) {
   }
 
   function handleUsageUpdated() {
-    setTelemetryRefreshKey((k) => k + 1);
+    telemetry.refresh();
   }
 
   function handleOpenLibrary() {
@@ -259,7 +296,11 @@ function AuthenticatedWorkspace({ health }) {
       onSelectView={setActiveView}
       developerMode={developerMode}
       onToggleDeveloperMode={() => setDeveloperMode((prev) => !prev)}
-      telemetryRefreshKey={telemetryRefreshKey}
+      telemetrySummary={telemetry.summary}
+      telemetryLoading={telemetry.loading}
+      telemetryError={telemetry.error}
+      onRefreshTelemetry={telemetry.refresh}
+      keysRefreshKey={keysRefreshKey}
     >
       {activeView === 'chat' && (
   <ChatArena
@@ -477,6 +518,10 @@ function AuthenticatedWorkspace({ health }) {
       {activeView === 'quota' && (
         <MonitoringDashboard
           developerMode={developerMode}
+          summary={telemetry.summary}
+          loading={telemetry.loading}
+          error={telemetry.error}
+          onRefreshSummary={telemetry.refresh}
           quotaPrompt={quotaPrompt}
           setQuotaPrompt={setQuotaPrompt}
           quotaBusy={quotaBusy}

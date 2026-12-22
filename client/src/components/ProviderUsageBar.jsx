@@ -50,18 +50,22 @@ export default function ProviderUsageBar({
   apiHealth,
   developerMode = false,
   onOpenMonitoring,
-  refreshKey = 0,
+  summary = null,
+  summaryLoading = false,
+  summaryError = '',
+  onRefreshSummary,
+  keysRefreshKey = 0,
 }) {
-  const [summary, setSummary] = useState(null);
   const [savedProviders, setSavedProviders] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [summaryError, setSummaryError] = useState('');
+  const [keysLoading, setKeysLoading] = useState(false);
   const [keysError, setKeysError] = useState('');
   const [popoverOpen, setPopoverOpen] = useState(false);
 
   const popoverId = useId();
   const popoverContainerRef = useRef(null);
   const triggerButtonRef = useRef(null);
+
+  const loading = Boolean(summaryLoading || keysLoading);
 
   const healthText = String(apiHealth || '');
   const isHealthy = healthText.startsWith('OK');
@@ -96,39 +100,31 @@ export default function ProviderUsageBar({
     };
   }, [popoverOpen]);
 
-  const fetchMetrics = useCallback(async () => {
-    setLoading(true);
+  const fetchKeys = useCallback(async () => {
+    setKeysLoading(true);
     try {
-      const [summaryRes, keysRes] = await Promise.allSettled([
-        apiRequest('/api/telemetry/summary'),
-        apiRequest('/api/keys'),
-      ]);
-
-      if (summaryRes.status === 'fulfilled') {
-        setSummary(summaryRes.value);
-        setSummaryError('');
-      } else {
-        setSummaryError(summaryRes.reason?.message || 'Telemetry is unavailable.');
-      }
-      if (keysRes.status === 'fulfilled') {
-        const list = (keysRes.value?.providers || []).map((item) =>
-          typeof item === 'string'
-            ? item.toLowerCase()
-            : String(item?.provider || '').toLowerCase()
-        );
-        setSavedProviders(list);
-        setKeysError('');
-      } else {
-        setKeysError(keysRes.reason?.message || 'Saved provider keys are unavailable.');
-      }
+      const keysValue = await apiRequest('/api/keys');
+      const list = (keysValue?.providers || []).map((item) =>
+        typeof item === 'string'
+          ? item.toLowerCase()
+          : String(item?.provider || '').toLowerCase()
+      );
+      setSavedProviders(list);
+      setKeysError('');
+    } catch (err) {
+      setKeysError(err?.message || 'Saved provider keys are unavailable.');
     } finally {
-      setLoading(false);
+      setKeysLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchMetrics();
-  }, [fetchMetrics, refreshKey]);
+    fetchKeys();
+  }, [fetchKeys, keysRefreshKey]);
+
+  const fetchMetrics = useCallback(async () => {
+    await Promise.allSettled([onRefreshSummary?.(), fetchKeys()]);
+  }, [onRefreshSummary, fetchKeys]);
 
   const providersByKey = {};
   for (const item of summary?.providers || []) {
@@ -261,7 +257,7 @@ export default function ProviderUsageBar({
               aria-haspopup="dialog"
               aria-label="Toggle usage and allowance details"
               onClick={() => setPopoverOpen((prev) => !prev)}
-              className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full border px-2.5 py-1.5 transition-colors sm:gap-2.5 sm:px-3 ${
+              className={`flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-1.5 transition-colors sm:gap-2.5 sm:px-3 ${
                 budgetLevel === 'exhausted'
                   ? 'border-[#F3B9C0] bg-[#FFF5F5] hover:border-[#E597A1]'
                   : budgetLevel === 'warning'
