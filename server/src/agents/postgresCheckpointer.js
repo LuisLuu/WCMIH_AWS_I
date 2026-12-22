@@ -1,16 +1,34 @@
-
+import pg from "pg";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
+import { buildDbSslConfig } from "../config/dbSsl.js";
 
-export async function createPostgresCheckpointer() {
-  const databaseUrl = process.env.DATABASE_URL;
+const { Pool } = pg;
+
+export async function createPostgresCheckpointer(env = process.env) {
+  const databaseUrl = env.DATABASE_URL;
 
   if (!databaseUrl) {
     throw new Error("DATABASE_URL is not configured");
   }
 
-  const checkpointer = PostgresSaver.fromConnString(
-    databaseUrl
-  );
+  const ssl = buildDbSslConfig(env);
+  let checkpointer;
+
+  if (ssl) {
+    const checkpointerPool = new Pool({
+      connectionString: databaseUrl,
+      ssl,
+    });
+    checkpointerPool.on("error", (err) => {
+      console.error(
+        "Unexpected error on the LangGraph PostgreSQL checkpointer pool:",
+        err
+      );
+    });
+    checkpointer = new PostgresSaver(checkpointerPool);
+  } else {
+    checkpointer = PostgresSaver.fromConnString(databaseUrl);
+  }
 
   await checkpointer.setup();
 

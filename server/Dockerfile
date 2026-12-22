@@ -15,4 +15,4 @@ COPY . .
 EXPOSE 3001
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["sh", "-c", "npm run db:migrate && npm run db:seed && npm start"]
+CMD ["sh", "-c", "npm run db:migrate && if [ \"$NODE_ENV\" != \"production\" ]; then npm run db:seed; fi && npm start"]

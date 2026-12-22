@@ -1,0 +1,49 @@
+import fs from 'node:fs';
+
+function isTruthy(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return normalized === 'true' || normalized === '1';
+}
+
+function isExplicitlyFalse(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return normalized === 'false' || normalized === '0';
+}
+
+export function buildDbSslConfig(
+  env = process.env,
+  { readFileSync = fs.readFileSync, warn = console.warn } = {}
+) {
+  if (!isTruthy(env.DATABASE_SSL)) {
+    return undefined;
+  }
+
+  const caPath = String(env.DATABASE_SSL_CA || '').trim();
+  const rejectUnauthorized = !isExplicitlyFalse(env.DATABASE_SSL_REJECT_UNAUTHORIZED);
+
+  if (caPath) {
+    const ca = readFileSync(caPath, 'utf8');
+    return {
+      rejectUnauthorized,
+      ca,
+    };
+  }
+
+  if (!rejectUnauthorized) {
+    warn(
+      '[db/ssl] DATABASE_SSL=true with DATABASE_SSL_REJECT_UNAUTHORIZED=false; TLS certificate verification is disabled. Provide DATABASE_SSL_CA with the AWS RDS CA bundle for strict verification.'
+    );
+    return { rejectUnauthorized: false };
+  }
+
+  return { rejectUnauthorized: true };
+}
+
+export function buildPoolConfig(env = process.env, overrides = {}) {
+  const ssl = buildDbSslConfig(env);
+  return {
+    connectionString: env.DATABASE_URL,
+    ...(ssl ? { ssl } : {}),
+    ...overrides,
+  };
+}
