@@ -13,6 +13,7 @@ services:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d project_v"]
+      start_period: 10s
       interval: 5s
       timeout: 5s
       retries: 10
@@ -36,7 +37,13 @@ services:
       - "3001:3001"
     volumes:
       - ./server:/app
-      - /app/node_modules
+      - api_node_modules:/app/node_modules
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3001, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+      start_period: 30s
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   web:
     build:
@@ -45,14 +52,17 @@ services:
     container_name: project_v_web
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     environment:
       VITE_API_URL: http://localhost:3001
     ports:
       - "5174:5174"
     volumes:
       - ./client:/app
-      - /app/node_modules
+      - web_node_modules:/app/node_modules
 
 volumes:
   pgdata:
+  api_node_modules:
+  web_node_modules:
