@@ -1,6 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, Sparkles } from 'lucide-react';
-import { apiRequest } from '../services/api.js';
 
 const PROVIDERS = ['gemini', 'groq', 'openrouter'];
 const PROVIDER_LABELS = {
@@ -26,6 +24,10 @@ function providerLabel(provider) {
 
 export default function MonitoringDashboard({
   developerMode = false,
+  summary = null,
+  loading = false,
+  error = '',
+  onRefreshSummary,
   quotaPrompt,
   setQuotaPrompt,
   quotaBusy,
@@ -33,26 +35,9 @@ export default function MonitoringDashboard({
   quotaResult,
   onRunQuotaTest,
 }) {
-  const [summary, setSummary] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  const loadSummary = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await apiRequest('/api/telemetry/summary');
-      setSummary(data);
-      setError('');
-    } catch (requestError) {
-      setError(requestError.message || 'Telemetry summary could not be loaded.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadSummary();
-  }, [loadSummary]);
+  const loadSummary = () => {
+    onRefreshSummary?.();
+  };
 
   const providers = Array.isArray(summary?.providers) ? summary.providers : [];
   const models = Array.isArray(summary?.models) ? summary.models : [];

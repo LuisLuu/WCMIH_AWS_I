@@ -16,20 +16,110 @@ function formatTime(iso) {
 }
 
 function resolveOfficeZone(latestTurn) {
-  if (!latestTurn) return { zone: 'reception', label: 'Idle at Reception', model: null };
+  if (!latestTurn) {
+    return {
+      zone: null,
+      label: 'Idle · Ready for prompt',
+      model: null,
+      isLive: false,
+      tone: 'idle',
+    };
+  }
+
+  if (latestTurn.status === 'cancelled') {
+    return {
+      zone: null,
+      label: 'Cancelled · Idle',
+      model: null,
+      isLive: false,
+      tone: 'cancelled',
+    };
+  }
+
+  if (latestTurn.status === 'error') {
+    return {
+      zone: null,
+      label: 'Stopped · Idle',
+      model: latestTurn.lastModel || null,
+      isLive: false,
+      tone: 'error',
+    };
+  }
+
+  if (latestTurn.status === 'completed') {
+    return {
+      zone: null,
+      label: 'Completed · Ready for next prompt',
+      model: latestTurn.lastModel || null,
+      isLive: false,
+      tone: 'completed',
+    };
+  }
+
   if (latestTurn.status === 'awaiting_approval') {
-    return { zone: 'boss', label: 'Waiting at Boss Desk (HITL)', model: latestTurn.lastModel };
+    return {
+      zone: 'boss',
+      label: 'Waiting at Boss Desk (HITL)',
+      model: latestTurn.lastModel || null,
+      isLive: true,
+      tone: 'awaiting_approval',
+    };
   }
-  if (latestTurn.activeSpecialist === 'retrieval') {
-    return { zone: 'library', label: 'Reading Knowledge Library', model: latestTurn.lastModel };
+
+  if (latestTurn.status === 'streaming' || latestTurn.status === 'stopping') {
+    if (latestTurn.activeSpecialist === 'retrieval') {
+      return {
+        zone: 'library',
+        label: 'Reading Knowledge Library',
+        model: latestTurn.lastModel || null,
+        isLive: true,
+        tone: 'live',
+      };
+    }
+    if (latestTurn.activeSpecialist) {
+      return {
+        zone: 'computer',
+        label: `Running ${latestTurn.activeSpecialist} task`,
+        model: latestTurn.lastModel || null,
+        isLive: true,
+        tone: 'live',
+      };
+    }
+    return {
+      zone: 'reception',
+      label: 'Supervisor routing request',
+      model: latestTurn.lastModel || null,
+      isLive: true,
+      tone: 'live',
+    };
   }
-  if (latestTurn.activeSpecialist === 'architect' || latestTurn.activeSpecialist === 'general') {
-    return { zone: 'computer', label: `Running ${latestTurn.activeSpecialist} task`, model: latestTurn.lastModel };
+
+  return {
+    zone: null,
+    label: 'Idle · Ready for prompt',
+    model: latestTurn.lastModel || null,
+    isLive: false,
+    tone: 'idle',
+  };
+}
+
+function formatTurnDuration(turn, liveLabel) {
+  if (turn.totalLatencyMs > 0) {
+    return `${(turn.totalLatencyMs / 1000).toFixed(2)}s`;
   }
-  if (latestTurn.status === 'streaming') {
-    return { zone: 'reception', label: 'Supervisor routing request', model: latestTurn.lastModel };
+  if (turn.status === 'streaming' || turn.status === 'stopping') {
+    return liveLabel;
   }
-  return { zone: 'done', label: 'Completed · Ready for next prompt', model: latestTurn.lastModel };
+  if (turn.status === 'awaiting_approval') {
+    return 'awaiting OK';
+  }
+  if (turn.status === 'cancelled') {
+    return 'cancelled';
+  }
+  if (turn.status === 'error') {
+    return 'stopped';
+  }
+  return turn.restored ? 'saved' : 'done';
 }
 
 function OfficeMapView({ turns }) {
@@ -43,21 +133,32 @@ function OfficeMapView({ turns }) {
     { id: 'boss', title: 'Boss Office (HITL)', subtitle: 'Human Approval Gate', icon: ShieldAlert },
   ];
 
+  const statusBadgeClass =
+    current.tone === 'error'
+      ? 'bg-[#FFF0F1] text-[#B84752]'
+      : current.tone === 'awaiting_approval'
+        ? 'bg-[#FFF4D8] text-[#8A5F16]'
+        : current.tone === 'completed'
+          ? 'bg-[#EAF8F2] text-[#266B57]'
+          : current.tone === 'cancelled' || current.tone === 'idle'
+            ? 'bg-[#F1EFF8] text-[#666A86]'
+            : 'bg-[#ECE8FA] text-[#4C479E]';
+
   return (
     <div className="flex h-full flex-col gap-3 p-4">
       <div className="rounded-2xl border border-[#E5E1F3] bg-[#FAF9FD] px-3.5 py-2.5">
-        <div className="flex items-center justify-between text-xs font-bold text-[#2B2E45]">
-          <span className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#2B2E45]">
+          <span className="flex shrink-0 items-center gap-1.5">
             <Building2 className="h-3.5 w-3.5 text-[#5A5FA8]" />
             <span>Live Agent Floor</span>
           </span>
-          <span className="rounded-full bg-[#ECE8FA] px-2 py-0.5 text-[10px] font-semibold text-[#4C479E]">
+          <span className={`truncate rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusBadgeClass}`}>
             {current.label}
           </span>
         </div>
         {current.model && (
           <div className="mt-1 font-mono text-[10px] text-[#6B708C]">
-            Active model: {current.model}
+            {current.isLive ? 'Active model' : 'Last model'}: {current.model}
           </div>
         )}
       </div>
@@ -65,7 +166,7 @@ function OfficeMapView({ turns }) {
       <div className="grid flex-1 grid-cols-2 gap-3">
         {zones.map((z) => {
           const Icon = z.icon;
-          const isActive = current.zone === z.id;
+          const isActive = current.isLive && current.zone === z.id;
           return (
             <div
               key={z.id}
@@ -103,7 +204,7 @@ function OfficeMapView({ turns }) {
       {latestTurn && (
         <div className="rounded-xl border border-[#EAE6F5] bg-white px-3 py-2 font-mono text-[10px] text-[#555975]">
           Last prompt: {latestTurn.totalTokens.toLocaleString()} tok ·{' '}
-          {latestTurn.totalLatencyMs ? `${(latestTurn.totalLatencyMs / 1000).toFixed(2)}s` : 'running'} ·{' '}
+          {formatTurnDuration(latestTurn, 'running')} ·{' '}
           {latestTurn.failovers} failover{latestTurn.failovers === 1 ? '' : 's'}
         </div>
       )}
@@ -116,6 +217,8 @@ export default function ProgressionPane({
   progressionStyle = 'terminal',
   onClear,
 }) {
+  const hasRestoredTurns = turns.some((turn) => turn?.restored);
+
   return (
     <div className="flex h-full min-h-0 flex-col border-l border-[#E5E1F3] bg-[#FCFBFD]">
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAE6F5] bg-white/90 px-3">
@@ -146,6 +249,12 @@ export default function ProgressionPane({
         )}
       </div>
 
+      {hasRestoredTurns && (
+        <div className="shrink-0 border-b border-[#EFEBF7] bg-[#F8F6FC] px-3 py-1.5 text-[10px] text-[#767A96]">
+          Showing saved activity summary for this chat.
+        </div>
+      )}
+
       {progressionStyle === 'office' ? (
         <OfficeMapView turns={turns} />
       ) : (
@@ -174,14 +283,16 @@ export default function ProgressionPane({
                     className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                       turn.status === 'error'
                         ? 'bg-[#FFF0F1] text-[#B84752]'
-                        : turn.status === 'awaiting_approval'
-                          ? 'bg-[#FFF4D8] text-[#8A5F16]'
-                          : turn.status === 'completed'
-                            ? 'bg-[#EAF8F2] text-[#266B57]'
-                            : 'bg-[#ECE8FA] text-[#4F4AA3]'
+                        : turn.status === 'cancelled'
+                          ? 'bg-[#F3F1F8] text-[#6B6F8C]'
+                          : turn.status === 'awaiting_approval'
+                            ? 'bg-[#FFF4D8] text-[#8A5F16]'
+                            : turn.status === 'completed'
+                              ? 'bg-[#EAF8F2] text-[#266B57]'
+                              : 'bg-[#ECE8FA] text-[#4F4AA3]'
                     }`}
                   >
-                    {turn.status}
+                    {turn.status.replace(/_/g, ' ')}
                   </span>
                 </div>
 
@@ -220,9 +331,7 @@ export default function ProgressionPane({
                     {turn.lastTokensPerSec ? ` · ${turn.lastTokensPerSec} tok/s` : ''}
                   </span>
                   <span>
-                    {turn.totalLatencyMs > 0
-                      ? `${(turn.totalLatencyMs / 1000).toFixed(2)}s`
-                      : 'live'}
+                    {formatTurnDuration(turn, 'live')}
                     {turn.failovers > 0 ? ` · ${turn.failovers} failover` : ''}
                   </span>
                 </div>
