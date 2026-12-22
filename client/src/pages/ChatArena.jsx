@@ -69,6 +69,24 @@ function formatProviderDisplayName(provider) {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
+const PROVIDER_BUSY_NOTICE =
+  'Our AI providers are very busy right now. Please try again in a moment.';
+
+function isProviderUnavailableError({ code, status, message } = {}) {
+  const upperCode = String(code || '').trim().toUpperCase();
+  if (
+    upperCode === 'PROVIDER_UNAVAILABLE' ||
+    upperCode === 'RATE_LIMIT_EXCEEDED' ||
+    upperCode === 'SERVICE_UNAVAILABLE' ||
+    status === 503
+  ) {
+    return true;
+  }
+  return /\b503\b|provider_unavailable|service unavailable|overloaded|high demand|temporarily unavailable/i.test(
+    String(message || '')
+  );
+}
+
 function formatFailoverNotice(failover) {
   if (!failover || typeof failover !== 'object') {
     return 'Switched providers automatically to keep your reply moving.';
@@ -77,6 +95,9 @@ function formatFailoverNotice(failover) {
     failover.fromProvider ?? failover.failedProvider ?? failover.provider
   );
   const toLabel = formatProviderDisplayName(failover.toProvider);
+  if (fromLabel && toLabel && fromLabel.toLowerCase() === toLabel.toLowerCase()) {
+    return `Switched to a backup ${toLabel} model automatically to keep your reply moving.`;
+  }
   if (fromLabel && toLabel) {
     return `Switched from ${fromLabel} to ${toLabel} automatically to keep your reply moving.`;
   }
@@ -255,10 +276,12 @@ export default function ChatArena({
   const [paneOpen, setPaneOpen] = useState(true);
   const [chatWidthPct, setChatWidthPct] = useState(60);
   const [error, setError] = useState('');
+  const [retryPrompt, setRetryPrompt] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [approvalQuotaBlocked, setApprovalQuotaBlocked] = useState(null);
 
   const activeRef = useRef(null);
+  const lastPromptRef = useRef('');
   const scrollEndRef = useRef(null);
   const approvalCardRef = useRef(null);
   const splitContainerRef = useRef(null);
@@ -278,6 +301,8 @@ export default function ChatArena({
     setStreamingFailovers([]);
     setTurnTraces([]);
     setError('');
+    setRetryPrompt('');
+    lastPromptRef.current = '';
     setStatus(pendingApproval ? 'awaiting_approval' : 'idle');
   }, [activeSessionId]);
 
@@ -346,10 +371,53 @@ export default function ChatArena({
     );
   }
 
+  function getRetryPrompt(preferredPrompt) {
+    if (typeof preferredPrompt === 'string' && preferredPrompt.trim()) {
+      return preferredPrompt.trim();
+    }
+    if (typeof lastPromptRef.current === 'string' && lastPromptRef.current.trim()) {
+      return lastPromptRef.current.trim();
+    }
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg?.role === 'user' && typeof msg.content === 'string' && msg.content.trim()) {
+        return msg.content.trim();
+      }
+    }
+    return '';
+  }
+
+  async function reconcileSessionFromServer(targetSessionId) {
+    if (!targetSessionId) {
+      setPendingApproval(null);
+      setStatus('idle');
+      return null;
+    }
+    try {
+      const hydrated = await apiRequest(
+        `/api/sessions/${encodeURIComponent(targetSessionId)}`
+      );
+      if (Array.isArray(hydrated?.messages)) {
+        setMessages(hydrated.messages);
+      }
+      const nextPending = hydrated?.pendingApproval || null;
+      setPendingApproval(nextPending);
+      setStatus(nextPending ? 'awaiting_approval' : 'idle');
+      await refreshSessions();
+      return hydrated;
+    } catch {
+      setPendingApproval(null);
+      setStatus('idle');
+      await refreshSessions();
+      return null;
+    }
+  }
+
   async function startStream(overridePrompt) {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || activeRef.current || pendingApproval) return;
 
+    lastPromptRef.current = text;
     const turnId = `turn-${Date.now()}`;
     const turnStartedAt = performance.now();
 
@@ -363,6 +431,7 @@ export default function ChatArena({
     activeRef.current = task;
     setPrompt('');
     setError('');
+    setRetryPrompt('');
     setStreamingText('');
     setStreamingDecision(null);
     setStreamingFailovers([]);
@@ -437,7 +506,13 @@ export default function ChatArena({
         if (response.status === 429 || errCode === 'DAILY_QUOTA_EXCEEDED') {
           onUsageUpdated?.();
         }
-        throw new Error(message);
+        if (response.status === 409 && errCode === 'PENDING_APPROVAL_EXISTS') {
+          await reconcileSessionFromServer(activeSessionId);
+        }
+        const err = new Error(message);
+        err.status = response.status;
+        err.code = errCode;
+        throw err;
       }
 
       if (!response.body) {
@@ -698,8 +773,17 @@ export default function ChatArena({
             setStatus('error');
             setStreamingDecision(null);
             setStreamingFailovers([]);
-            const msg = data.message || data.code || 'Stream failed.';
+            const rawMsg = data.message || data.code || 'Stream failed.';
+            const isBusy = isProviderUnavailableError({
+              code: data.code,
+              status: data.status,
+              message: rawMsg,
+            });
+            const msg = isBusy ? PROVIDER_BUSY_NOTICE : rawMsg;
             setError(msg);
+            if (isBusy || data.retryable) {
+              setRetryPrompt(text);
+            }
             if (
               data.code === 'DAILY_QUOTA_EXCEEDED' ||
               /429|quota|rate.?limit/i.test(`${data.code || ''} ${msg}`)
@@ -741,7 +825,15 @@ export default function ChatArena({
         setStatus('cancelled');
       } else {
         setStatus('error');
-        setError(err.message || 'Failed to send prompt.');
+        const isBusy = isProviderUnavailableError({
+          code: err.code,
+          status: err.status,
+          message: err.message,
+        });
+        setError(isBusy ? PROVIDER_BUSY_NOTICE : err.message || 'Failed to send prompt.');
+        if (isBusy) {
+          setRetryPrompt(text);
+        }
         updateTurn(turnId, (turn) => ({
           ...turn,
           status: 'error',
@@ -788,20 +880,21 @@ export default function ChatArena({
 
   async function handleApprovalDecision(decision) {
     if (!pendingApproval?.actionId || decisionBusy) return;
+    const resolvedApproval = pendingApproval;
     setDecisionBusy(true);
     setError('');
+    setRetryPrompt('');
     setApprovalQuotaBlocked(null);
 
     try {
       const data = await apiRequest(
-        `/api/chat/actions/${encodeURIComponent(pendingApproval.actionId)}/decide`,
+        `/api/chat/actions/${encodeURIComponent(resolvedApproval.actionId)}/decide`,
         {
           method: 'POST',
           body: { decision },
         }
       );
 
-      const resolvedApproval = pendingApproval;
       setPendingApproval(null);
       setStatus(data.status || 'completed');
 
@@ -959,6 +1052,59 @@ export default function ChatArena({
           ];
         });
         onUsageUpdated?.();
+      } else if (err.status === 409) {
+        const targetSessionId = resolvedApproval?.sessionId || activeSessionId;
+        await reconcileSessionFromServer(targetSessionId);
+        setError('That approval request was no longer active. Your conversation has been refreshed.');
+      } else if (
+        err.data?.actionResolved === true ||
+        isProviderUnavailableError({
+          code: err.data?.code || err.data?.error,
+          status: err.status,
+          message: err.data?.message || err.message,
+        })
+      ) {
+        const targetSessionId = resolvedApproval?.sessionId || activeSessionId;
+        const isBusy = isProviderUnavailableError({
+          code: err.data?.code || err.data?.error,
+          status: err.status,
+          message: err.data?.message || err.message,
+        });
+        const displayMsg = isBusy
+          ? PROVIDER_BUSY_NOTICE
+          : err.data?.message ||
+            'Could not complete this request. Please try sending your message again.';
+
+        setPendingApproval(null);
+        setStatus('idle');
+        await reconcileSessionFromServer(targetSessionId);
+        setError(displayMsg);
+
+        const promptToRetry = getRetryPrompt(resolvedApproval?.prompt);
+        if (promptToRetry) {
+          setRetryPrompt(promptToRetry);
+        }
+
+        setTurnTraces((prev) => {
+          if (prev.length === 0) return prev;
+          const last = prev[prev.length - 1];
+          return [
+            ...prev.slice(0, -1),
+            {
+              ...last,
+              status: 'error',
+              entries: [
+                ...last.entries,
+                {
+                  timestamp: new Date().toISOString(),
+                  kind: 'ERR',
+                  title: isBusy ? 'Providers temporarily busy' : 'Approval execution failed',
+                  detail: displayMsg,
+                },
+              ],
+            },
+          ];
+        });
       } else {
         setError(`Could not complete your choice: ${err.data?.message || err.message}`);
       }
@@ -1144,8 +1290,26 @@ export default function ChatArena({
           </div>
 
           {error && (
-            <div className="mt-4 w-full rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
-              {error}
+            <div
+              role="alert"
+              className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]"
+            >
+              <span>{error}</span>
+              {retryPrompt && !busy && !pendingApproval && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPrompt = retryPrompt;
+                    setRetryPrompt('');
+                    setError('');
+                    startStream(nextPrompt);
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#E8A7AF] bg-white px-3 py-1 text-[11px] font-semibold text-[#9E3540] transition-colors hover:bg-[#FDECEF]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Retry
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1519,9 +1683,24 @@ export default function ChatArena({
             {error && (
               <div
                 role="alert"
-                className="rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]"
               >
-                {error}
+                <span>{error}</span>
+                {retryPrompt && !busy && !pendingApproval && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextPrompt = retryPrompt;
+                      setRetryPrompt('');
+                      setError('');
+                      startStream(nextPrompt);
+                    }}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#E8A7AF] bg-white px-3 py-1 text-[11px] font-semibold text-[#9E3540] transition-colors hover:bg-[#FDECEF]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry
+                  </button>
+                )}
               </div>
             )}
 

@@ -611,7 +611,7 @@ try {
       customApprovalBehavior = "normal";
       assert.equal(resp.status, 500);
       assert.equal(mockDb.getTotalUsage(userId), before);
-      assert.equal(mockDb.state.pendingActions.get(action.actionId).status, "PENDING");
+      assert.equal(mockDb.state.pendingActions.get(action.actionId).status, "EXPIRED");
     });
 
     await check("POST /api/chat/stream releases reserved premium tokens on execution failure", async () => {

@@ -22,6 +22,7 @@ import {
   normalizeRoutingPreference,
   withRoutingPreference
 } from "../../agents/routingPreference.js";
+import { withUserDocumentContext } from "../../agents/supervisor.js";
 import {
   runGraphStream,
   runMockStream,
@@ -33,6 +34,36 @@ import { randomUUID } from "node:crypto";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_ROUTING_DOCUMENT_NAMES = 10;
+
+export async function loadUserDocumentNames(
+  userId,
+  { db = pool, limit = MAX_ROUTING_DOCUMENT_NAMES } = {}
+) {
+  if (!userId || typeof userId !== "string") {
+    return [];
+  }
+  try {
+    const { rows } = await db.query(
+      `SELECT file_name
+       FROM document_memories
+       WHERE user_id = $1
+         AND file_name IS NOT NULL
+         AND TRIM(file_name) <> ''
+       GROUP BY file_name
+       ORDER BY MAX(created_at) DESC
+       LIMIT $2`,
+      [userId, limit]
+    );
+    return rows
+      .map((row) => (typeof row?.file_name === "string" ? row.file_name.trim() : ""))
+      .filter(Boolean)
+      .slice(0, limit);
+  } catch (err) {
+    console.warn("[stream] Failed to load user document names for routing:", err.message);
+    return [];
+  }
+}
 
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
@@ -447,6 +478,8 @@ export function createStreamRouter({
           capturedFailovers.push({
             fromProvider: data.fromProvider || data.failedProvider || data.provider || null,
             toProvider: data.toProvider || null,
+            ...(data.fromModel ? { fromModel: data.fromModel } : {}),
+            ...(data.toModel ? { toModel: data.toModel } : {}),
             reason: data.reason || data.code || null,
             timestamp: data.timestamp || new Date().toISOString()
           });
@@ -467,6 +500,11 @@ export function createStreamRouter({
         })
       : await (async () => {
           const { graph } = await resolveGraphRuntime();
+          if (controller.signal.aborted) {
+            return { status: "cancelled" };
+          }
+
+          const userDocumentNames = await loadUserDocumentNames(userId);
           if (controller.signal.aborted) {
             return { status: "cancelled" };
           }
@@ -495,19 +533,22 @@ export function createStreamRouter({
                 preferredProvider,
                 () => withRoutingPreference(
                   routingPreference,
-                  () => runGraphStream({
-                    graph,
-                    prompt,
-                    userId,
-                    threadId: sessionId,
-                    signal: controller.signal,
-                    send,
-                    onApprovalRequired: (details) =>
-                      createPendingActionRecord({
-                        userId,
-                        ...details
-                      })
-                  })
+                  () => withUserDocumentContext(
+                    userDocumentNames,
+                    () => runGraphStream({
+                      graph,
+                      prompt,
+                      userId,
+                      threadId: sessionId,
+                      signal: controller.signal,
+                      send,
+                      onApprovalRequired: (details) =>
+                        createPendingActionRecord({
+                          userId,
+                          ...details
+                        })
+                    })
+                  )
                 )
               )
             )
