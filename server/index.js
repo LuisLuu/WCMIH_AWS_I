@@ -12,7 +12,10 @@ import keyRingRouter from './src/api/routes/keyRing.js';
 import vaultRouter from './src/api/routes/vault.js';
 import { isRecoverableStreamRejection } from './src/services/modelExecutionGuard.js';
 import { getStreamErrorDiagnostics } from './src/streaming/streamErrorFormatter.js';
+import { createCorsOptions } from './src/config/proxyCors.js';
 const app = express();
+// WCM-92: Trust single reverse-proxy hop (Caddy) so req.ip and req.protocol work accurately behind TLS termination
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 3001);
 const CLIENT_URL = process.env.CLIENT_URL;
 
@@ -20,24 +23,7 @@ if (!CLIENT_URL || !process.env.JWT_SECRET) {
   throw new Error('Missing CLIENT_URL or JWT_SECRET');
 }
 
-const allowedOrigins = [
-  process.env.CLIENT_URL,
-  'http://localhost:5173',
-  'http://localhost:5174',  
-].filter(Boolean);
-
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
-      callback(null, true);
-    } else {
-      callback(new Error('CORS_NOT_ALLOWED'));
-    }
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
+app.use(cors(createCorsOptions(process.env)));
 
 app.use(express.json({ limit: '100kb' }));
 

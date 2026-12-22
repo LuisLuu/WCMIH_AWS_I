@@ -1,5 +1,15 @@
-export const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:3001";
+export function resolveApiUrl(env = import.meta.env) {
+  const configured =
+    typeof env?.VITE_API_URL === "string"
+      ? env.VITE_API_URL.trim().replace(/\/+$/, "")
+      : "";
+  if (configured) {
+    return configured;
+  }
+  return env?.PROD ? "" : "http://localhost:3001";
+}
+
+export const API_URL = resolveApiUrl();
 
 export function streamChat({
   prompt,

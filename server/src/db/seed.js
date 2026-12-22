@@ -1,6 +1,15 @@
-import { pool } from '../config/db.js';
+import { assertSeedAllowed } from './seedGuard.js';
 
 async function seedDatabase() {
+  try {
+    assertSeedAllowed(process.env, process.argv);
+  } catch (err) {
+    console.error(`❌ ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const { pool } = await import('../config/db.js');
   const client = await pool.connect();
   try {
     console.log('🌱 Starting database seeding...');
