@@ -41,3 +41,48 @@ These 5 must-fix items will break or misbehave on AWS and are scoped for WCM-92:
 - [ ] **3. Disable `db:seed` on production boot (`server/Dockerfile`, `server/src/db/seed.js`):** `Dockerfile` `CMD` currently runs `npm run db:migrate && npm run db:seed && npm start`, which upserts demo users (`dev.lead@wcmih.local`, `demo.user@wcmih.local`), inserts a sample `PENDING` action, and runs `DELETE`s on usage/telemetry rows on every restart. Gate seeding out of production boots.
 - [ ] **4. Production env template parity (`.env.prod.example`):** Add missing required production variables (`NODE_ENV=production`, `DATABASE_URL`, `PORT`, `COOKIE_SAMESITE`, `COOKIE_SECURE`, `ALLOW_BEARER_TOKEN_RESPONSE`, `ENABLE_DEMO_AUTH`, `DISABLE_RATE_LIMIT`, OAuth credentials, `OAUTH_CALLBACK_BASE_URL`, `WCM39_MOCK_GRAPH=false`) and fix the `LOCAL_KMS_KEY` comment to specify a 64-character hex string.
 - [ ] **5. Frontend API origin & production serving (`client/src/services/api.js`, `client/vite.config.js`):** `VITE_API_URL` falls back to `http://localhost:3001` at build time. Pass the public HTTPS API origin (or same-origin Caddy `/api` routing) into the client build, and ensure production does not serve through the Vite dev server (or configure `allowedHosts` if staging uses Vite).
+
+---
+
+## 4. Live Production State (No Secrets)
+
+| Component | Production Configuration |
+|---|---|
+| **AWS Region** | `ap-southeast-1` (Singapore) |
+| **EC2 / Domain** | [https://18-142-106-122.sslip.io](https://18-142-106-122.sslip.io) (Caddy auto-TLS reverse proxy, Docker Compose `api` + `web`) |
+| **RDS (PostgreSQL)** | Instance `project-v-db` — database `postgres`, `pgvector` extension enabled, migrations `001`–`010` applied |
+| **S3 Bucket** | `project-v-vault-2026` — private bucket, keyless access via IAM role `ProjectV-EC2-Role` |
+| **Authentication** | Email/Password + Google OAuth + GitHub OAuth active |
+
+### Known Operational Notes
+
+- `GEMINI_PREMIUM_MODEL` is overridden in `.env.prod` on the EC2 host to avoid `PROVIDER_MODEL_UNAVAILABLE` errors.
+- Ingesting large PDFs can hit Gemini free-tier embedding rate limits (`429 Too Many Requests`).
+
+---
+
+## 5. AWS Teardown Runbook
+
+Follow this checklist in order in region **`ap-southeast-1`** to tear down the production environment cleanly and eliminate ongoing charges.
+
+- [ ] **1. Snapshot & Delete RDS (`project-v-db`)**
+  - Open **RDS → Databases → `project-v-db`**.
+  - Choose **Actions → Delete** (**do NOT choose Stop** — AWS automatically restarts stopped RDS instances after 7 days, resuming compute charges).
+  - Check **Create final snapshot** (e.g., `project-v-db-final-snapshot`) if you want a restorable backup, or uncheck it to avoid snapshot storage fees.
+  - Uncheck **Retain automated backups**, confirm deletion, and wait for the instance status to disappear.
+- [ ] **2. Terminate EC2 Instance & Verify EBS Deletion**
+  - Open **EC2 → Instances**, select the Project V instance (`18.142.106.122`), and choose **Instance state → Terminate (delete) instance**.
+  - Open **EC2 → Elastic Block Store → Volumes** and verify the root/data EBS volumes were deleted with the instance; delete any remaining `available` volumes.
+  - Check **EC2 → Network & Security → Elastic IPs** and release any allocated Elastic IP if one was attached.
+- [ ] **3. Empty & Delete S3 Bucket (`project-v-vault-2026`)**
+  - Open **S3 → Buckets → `project-v-vault-2026`**.
+  - Click **Empty**, type `permanently delete`, and confirm (if versioning was enabled, ensure all object versions and delete markers are removed).
+  - Return to the bucket list, select `project-v-vault-2026`, click **Delete**, and confirm.
+- [ ] **4. Clean Up Security Groups & IAM Role**
+  - Once EC2 and RDS are fully terminated/deleted, open **EC2 → Security Groups** and delete the custom EC2 and RDS security groups created for Project V (leave the `default` VPC security group intact).
+  - Open **IAM → Roles → `ProjectV-EC2-Role`**, detach/delete its inline or custom policies, and delete the role (and any associated instance profile if created separately via CLI).
+- [ ] **5. Verify `$0.00` Ongoing Spend in AWS Cost Explorer**
+  - Wait 24–48 hours after teardown for billing data to settle.
+  - Open **AWS Billing and Cost Management → Cost Explorer** (set granularity to **Daily**) and confirm daily unblended cost drops to **`$0.00`**.
+  - Check **Bills** for any residual storage charges (e.g., retained RDS snapshots or CloudWatch log groups) and remove them if no longer needed.
+
