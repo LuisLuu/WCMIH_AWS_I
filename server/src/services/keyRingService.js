@@ -2,6 +2,7 @@
 import { pool } from "../config/db.js";
 import keyRingCrypto from "./keyRingCrypto.cjs";
 import { decrypt, encrypt, getKmsMode } from "./kms.js";
+import { MissingApiKeyError } from "./userFacingErrors.js";
 
 const { decryptApiKey } = keyRingCrypto;
 
@@ -21,6 +22,35 @@ export const PROVIDER_ALIASES = Object.freeze([
   "groq_api_key",
   "openrouter_api_key"
 ]);
+
+export const PROVIDER_KEY_ALIASES = Object.freeze({
+  gemini: Object.freeze(["google", "gemini_api_key", "google_api_key"]),
+  groq: Object.freeze(["groq_api_key"]),
+  openrouter: Object.freeze(["openrouter_api_key"])
+});
+
+export const PROVIDER_ENV_ALIASES = Object.freeze({
+  gemini: Object.freeze(["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI"]),
+  groq: Object.freeze(["GROQ_API_KEY", "GROQ"]),
+  openrouter: Object.freeze(["OPENROUTER_API_KEY", "OPENROUTER"])
+});
+
+export function getProviderKeyAliases(provider) {
+  const key = String(provider || "").trim().toLowerCase();
+  return PROVIDER_KEY_ALIASES[key] || [];
+}
+
+export function getSystemEnvApiKey(provider, env = process.env) {
+  const key = String(provider || "").trim().toLowerCase();
+  const envNames = PROVIDER_ENV_ALIASES[key] || [];
+  for (const envName of envNames) {
+    const value = env?.[envName];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+}
 
 export const ALLOWED_PROVIDERS = Object.freeze(
   new Set([...CANONICAL_PROVIDERS, ...PROVIDER_ALIASES])
@@ -264,11 +294,79 @@ export async function getDecryptedApiKey(userId, provider) {
   return plaintext;
 }
 
+export async function getUserProviderApiKey(
+  userId,
+  provider,
+  { getKey = getDecryptedApiKey } = {}
+) {
+  if (!userId) {
+    return null;
+  }
+
+  const key = String(provider || "").trim().toLowerCase();
+  const aliases = getProviderKeyAliases(key);
+
+  for (const name of [key, ...aliases]) {
+    // Fail closed if a stored user key fails decryption (KEY_DECRYPTION_FAILED)
+    const userApiKey = await getKey(userId, name);
+    if (userApiKey) {
+      return userApiKey;
+    }
+  }
+
+  return null;
+}
+
+export async function resolveProviderApiKey(
+  userId,
+  provider,
+  {
+    env = process.env,
+    getKey = getDecryptedApiKey,
+    required = false,
+    legacyCode = null
+  } = {}
+) {
+  const key = String(provider || "").trim().toLowerCase();
+
+  // Strict WCM-102 precedence: User KeyRing key -> process.env fallback -> MissingApiKeyError
+  const userApiKey = await getUserProviderApiKey(userId, key, { getKey });
+  if (userApiKey) {
+    return {
+      apiKey: userApiKey,
+      source: "user",
+      provider: key
+    };
+  }
+
+  const systemApiKey = getSystemEnvApiKey(key, env);
+  if (systemApiKey) {
+    return {
+      apiKey: systemApiKey,
+      source: "system",
+      provider: key
+    };
+  }
+
+  if (required) {
+    throw new MissingApiKeyError({
+      provider: key,
+      legacyCode
+    });
+  }
+
+  return {
+    apiKey: null,
+    source: null,
+    provider: key
+  };
+}
+
 export async function resolveApiKey(
   userId,
   provider,
   systemApiKey,
-  aliases = []
+  aliases = getProviderKeyAliases(provider)
 ) {
   let userApiKey = null;
   if (userId) {

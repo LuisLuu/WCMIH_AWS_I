@@ -13,9 +13,12 @@ export const pool = new Pool(
   })
 );
 
-pool.on('error', (err) => {
-  console.error('Unexpected error on the PostgreSQL client:', err);
-  process.exit(-1);
-});
+export function handlePoolError(err) {
+  const code = err?.code ? ` ${err.code}` : '';
+  const message = err?.message || 'Unknown PostgreSQL client error';
+  console.error(`[db] Idle PostgreSQL client error (non-fatal):${code} ${message}`);
+}
+
+pool.on('error', handlePoolError);
 
 export const query = (text, params) => pool.query(text, params);

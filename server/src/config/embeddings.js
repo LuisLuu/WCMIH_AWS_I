@@ -1,19 +1,14 @@
 import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
-import { resolveApiKey } from "../services/keyRingService.js";
+import { resolveProviderApiKey } from "../services/keyRingService.js";
 
 export const EMBEDDING_DIMENSIONS = 768;
 
-export async function getGoogleEmbeddings(userId, taskType) {
-  const apiKey = await resolveApiKey(
-    userId,
-    "gemini",
-    process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY,
-    ["google", "gemini_api_key"]
-  );
-
-  if (!apiKey) {
-    throw new Error("NO_GOOGLE_EMBEDDING_PROVIDER_CONFIGURED");
-  }
+export async function getGoogleEmbeddings(userId, taskType, options = {}) {
+  const { apiKey } = await resolveProviderApiKey(userId, "gemini", {
+    ...options,
+    required: true,
+    legacyCode: "NO_GOOGLE_EMBEDDING_PROVIDER_CONFIGURED"
+  });
 
   return new GoogleGenerativeAIEmbeddings({
     model: "gemini-embedding-001",

@@ -1,4 +1,11 @@
 
+import {
+  CORRUPT_API_KEY_MESSAGE,
+  MISSING_API_KEY_MESSAGE,
+  isCorruptApiKeyError,
+  isMissingApiKeyError
+} from "../services/userFacingErrors.js";
+
 /**
  * WCM-40: Convert provider failures into safe SSE payloads.
  * Never expose API keys, raw provider responses or stack traces.
@@ -221,6 +228,28 @@ export function isTransientStreamError(error) {
 }
 
 export function formatStreamError(error) {
+  if (isCorruptApiKeyError(error)) {
+    return {
+      code: "KEY_DECRYPTION_FAILED",
+      status: 400,
+      message: CORRUPT_API_KEY_MESSAGE,
+      retryable: false
+    };
+  }
+
+  if (isMissingApiKeyError(error)) {
+    const code =
+      error?.message === "NO_AI_PROVIDER_CONFIGURED" && !error?.code
+        ? "NO_AI_PROVIDER_CONFIGURED"
+        : "NO_API_KEY_CONFIGURED";
+    return {
+      code,
+      status: 400,
+      message: MISSING_API_KEY_MESSAGE,
+      retryable: false
+    };
+  }
+
   const rateLimit = findRateLimit(error);
 
   if (rateLimit) {
@@ -233,11 +262,14 @@ export function formatStreamError(error) {
   }
 
   const providerError = findProviderError(error);
-  if (providerError?.code === "NO_AI_PROVIDER_CONFIGURED") {
+  if (
+    providerError?.code === "NO_AI_PROVIDER_CONFIGURED" ||
+    providerError?.code === "NO_API_KEY_CONFIGURED"
+  ) {
     return {
       code: providerError.code,
-      status: 503,
-      message: "No AI provider key is configured. Add a Gemini, Groq or OpenRouter key.",
+      status: 400,
+      message: MISSING_API_KEY_MESSAGE,
       retryable: false
     };
   }
