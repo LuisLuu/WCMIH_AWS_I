@@ -391,6 +391,13 @@ export function createActionsRouter({
           ? result.subtaskResults
           : [];
 
+    const ragSources =
+      decision === "REJECT"
+        ? []
+        : Array.isArray(result?.ragSources)
+          ? result.ragSources
+          : [];
+
     const persistedMetadata = {
       actionId,
       decision,
@@ -400,6 +407,7 @@ export function createActionsRouter({
           : (result.targetModel ?? null),
       orchestratorDecision,
       ...(subtaskResults.length > 0 ? { subtaskResults } : {}),
+      ...(ragSources.length > 0 ? { sources: ragSources } : {}),
       ...(modelSpan ? { modelSpan } : {}),
       ...(normalizedSpans.length > 0 ? { modelSpans: normalizedSpans } : {}),
       ...(decision === "REJECT" ? {} : { latencyMs: executionLatencyMs })
@@ -455,6 +463,7 @@ export function createActionsRouter({
       output: result.output ?? null,
       orchestratorDecision,
       ...(subtaskResults.length > 0 ? { subtaskResults } : {}),
+      ...(ragSources.length > 0 ? { sources: ragSources } : {}),
       modelSpan,
       modelSpans: normalizedSpans,
       latencyMs: decision === "REJECT" ? null : executionLatencyMs

@@ -424,6 +424,7 @@ export function createStreamRouter({
   let assistantBuffer = "";
   let assistantAgent = "specialist";
   let lastOrchestratorDecision = null;
+  let capturedSources = [];
   let actualTokensUsed = 0;
   let sawUsageSpan = false;
   const capturedSpans = [];
@@ -468,6 +469,8 @@ export function createStreamRouter({
       if (controller.signal.aborted) return;
       if (event === "orchestrator_decision" && data && typeof data === "object") {
         lastOrchestratorDecision = data;
+      } else if (event === "sources" && Array.isArray(data?.sources)) {
+        capturedSources = data.sources;
       } else if (event === "token" && typeof data?.content === "string") {
         assistantBuffer += data.content;
         if (data.agent) assistantAgent = data.agent;
@@ -565,6 +568,10 @@ export function createStreamRouter({
       const finalSubtaskResults = Array.isArray(result.subtaskResults)
         ? result.subtaskResults
         : [];
+      const finalSources =
+        Array.isArray(result.sources) && result.sources.length > 0
+          ? result.sources
+          : capturedSources;
       const modelSpan =
         capturedSpans.length > 0
           ? capturedSpans[capturedSpans.length - 1]
@@ -572,6 +579,7 @@ export function createStreamRouter({
       const assistantMetadata = {
         ...(finalDecision ? { orchestratorDecision: finalDecision } : {}),
         ...(finalSubtaskResults.length > 0 ? { subtaskResults: finalSubtaskResults } : {}),
+        ...(finalSources.length > 0 ? { sources: finalSources } : {}),
         ...(modelSpan ? { modelSpan } : {}),
         ...(capturedSpans.length > 0 ? { modelSpans: capturedSpans } : {}),
         ...(capturedFailovers.length > 0 ? { failovers: capturedFailovers } : {}),

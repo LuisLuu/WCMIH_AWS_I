@@ -31,14 +31,179 @@ import {
 // System prompt
 // ---------------------------------------------------------------------------
 const MAX_RETRIEVAL_CHUNKS = 4;
+const MAX_EXCERPTS_PER_SOURCE = 2;
+const MAX_EXCERPT_CHARS = 180;
 
-const SYSTEM_PROMPT = `You are an Enterprise Knowledge Retrieval Specialist. \
+export const RETRIEVAL_SYSTEM_PROMPT = `You are an Enterprise Knowledge Retrieval Specialist. \
 You have access to a Vector Knowledge Vault containing SAP architecture docs, \
 AWS runbooks, and company policies. Answer questions using ONLY the provided \
 context. If the context doesn't contain enough information, say so clearly. \
-Always cite your sources by file_name. A document whose filename was explicitly \
-requested is relevant context; inspect its contents before saying that no relevant \
-document was found.`;
+Always cite your sources using their exact filename in brackets (for example, [README.md]) \
+and never use generic labels like [Document 1] or chunk numbers. A document whose filename \
+was explicitly requested is relevant context; inspect its contents before saying that no \
+relevant document was found.`;
+
+const SYSTEM_PROMPT = RETRIEVAL_SYSTEM_PROMPT;
+
+function normalizeFileName(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t]+/g, ' ').trim();
+}
+
+export function normalizeExcerpt(text, maxChars = MAX_EXCERPT_CHARS) {
+  if (typeof text !== 'string') return '';
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  if (collapsed.length <= maxChars) return collapsed;
+  return `${collapsed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+/**
+ * Builds deduplicated, structured RAG source metadata from raw vector chunks.
+ *
+ * @param {Array<object>} rawChunks
+ * @returns {Array<{ filename: string, chunkCount: number, excerpts: string[] }>}
+ */
+export function buildRagSources(rawChunks = []) {
+  if (!Array.isArray(rawChunks) || rawChunks.length === 0) {
+    return [];
+  }
+
+  const byKey = new Map();
+  for (const row of rawChunks) {
+    if (!row || typeof row !== 'object') continue;
+    const filename =
+      normalizeFileName(row.file_name ?? row.filename) || 'Untitled document';
+    const key = filename.toLowerCase();
+
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = {
+        filename,
+        chunkCount: 0,
+        excerpts: []
+      };
+      byKey.set(key, entry);
+    }
+
+    entry.chunkCount += 1;
+    const excerpt = normalizeExcerpt(row.content_chunk ?? row.content ?? '');
+    if (
+      excerpt &&
+      entry.excerpts.length < MAX_EXCERPTS_PER_SOURCE &&
+      !entry.excerpts.includes(excerpt)
+    ) {
+      entry.excerpts.push(excerpt);
+    }
+  }
+
+  return Array.from(byKey.values());
+}
+
+/**
+ * Merges multiple structured RAG source arrays (e.g., across subtasks),
+ * deduplicating by filename and capping excerpts per source.
+ *
+ * @param {Array<Array<object>>} sourceLists
+ * @returns {Array<{ filename: string, chunkCount: number, excerpts: string[] }>}
+ */
+export function mergeRagSources(sourceLists = []) {
+  if (!Array.isArray(sourceLists) || sourceLists.length === 0) {
+    return [];
+  }
+
+  const byKey = new Map();
+  for (const list of sourceLists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item) continue;
+      const filename =
+        typeof item === 'string'
+          ? normalizeFileName(item)
+          : normalizeFileName(item.filename ?? item.file_name);
+      if (!filename) continue;
+
+      const key = filename.toLowerCase();
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = {
+          filename,
+          chunkCount: 0,
+          excerpts: []
+        };
+        byKey.set(key, entry);
+      }
+
+      const count =
+        typeof item === 'object' && Number.isSafeInteger(item.chunkCount) && item.chunkCount > 0
+          ? item.chunkCount
+          : 1;
+      entry.chunkCount += count;
+
+      const rawExcerpts =
+        typeof item === 'object' && Array.isArray(item.excerpts) ? item.excerpts : [];
+      for (const rawSnippet of rawExcerpts) {
+        if (entry.excerpts.length >= MAX_EXCERPTS_PER_SOURCE) break;
+        const snippet = normalizeExcerpt(rawSnippet);
+        if (snippet && !entry.excerpts.includes(snippet)) {
+          entry.excerpts.push(snippet);
+        }
+      }
+    }
+  }
+
+  return Array.from(byKey.values());
+}
+
+/**
+ * Formats retrieved chunks into a grounded LLM context string labeled by real
+ * filenames (never generic [Document N] placeholders).
+ *
+ * @param {Array<object>} rawChunks
+ * @returns {string}
+ */
+export function formatRetrievalContext(rawChunks = []) {
+  if (!Array.isArray(rawChunks) || rawChunks.length === 0) {
+    return 'No relevant documents were found in the Knowledge Vault.';
+  }
+
+  const totalByFile = new Map();
+  for (const row of rawChunks) {
+    const fileName =
+      normalizeFileName(row?.file_name ?? row?.filename) || 'Untitled document';
+    const key = fileName.toLowerCase();
+    totalByFile.set(key, (totalByFile.get(key) || 0) + 1);
+  }
+
+  const seenByFile = new Map();
+  return rawChunks
+    .map((row) => {
+      const fileName =
+        normalizeFileName(row?.file_name ?? row?.filename) || 'Untitled document';
+      const key = fileName.toLowerCase();
+      const total = totalByFile.get(key) || 1;
+      const occurrence = (seenByFile.get(key) || 0) + 1;
+      seenByFile.set(key, occurrence);
+
+      const header =
+        total > 1
+          ? `[Source: ${fileName} (excerpt ${occurrence} of ${total})]`
+          : `[Source: ${fileName}]`;
+      const sim =
+        typeof row?.similarity === 'number' ? row.similarity.toFixed(4) : 'n/a';
+      const sourceType = row?.source_type ?? 'DOCUMENT';
+      const content = row?.content_chunk ?? row?.content ?? '';
+
+      return (
+        `${header}\n` +
+        `File: ${fileName}\n` +
+        `Type: ${sourceType}\n` +
+        `Similarity: ${sim}\n` +
+        `Content:\n${content}`
+      );
+    })
+    .join('\n\n---\n\n');
+}
 
 function normalizeSteps(steps) {
   if (!Array.isArray(steps)) return [];
@@ -90,19 +255,7 @@ const vectorVaultSearchTool = tool(
     }
 
     // 3. Format results as a readable string for the LLM context window
-    const formatted = rows
-      .map((row, idx) => {
-        const sim = typeof row.similarity === 'number'
-          ? row.similarity.toFixed(4)
-          : 'n/a';
-        return [
-          `[${idx + 1}] File: ${row.file_name} | Type: ${row.source_type} | Similarity: ${sim}`,
-          row.content_chunk,
-        ].join('\n');
-      })
-      .join('\n\n---\n\n');
-
-    return formatted;
+    return formatRetrievalContext(rows);
   },
   {
     name: 'vector_vault_search',
@@ -181,30 +334,10 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   }
   effectiveSignal?.throwIfAborted();
 
-  // ── Step 3: Build context string ──────────────────────────────────────────
-  let contextString;
-  let sources = [];
-
-  if (rawChunks.length === 0) {
-    contextString = 'No relevant documents were found in the Knowledge Vault.';
-  } else {
-    sources = [...new Set(rawChunks.map((r) => r.file_name))];
-
-    contextString = rawChunks
-      .map((row, idx) => {
-        const sim = typeof row.similarity === 'number'
-          ? row.similarity.toFixed(4)
-          : 'n/a';
-        return (
-          `[Document ${idx + 1}]\n` +
-          `File: ${row.file_name}\n` +
-          `Type: ${row.source_type}\n` +
-          `Similarity: ${sim}\n` +
-          `Content:\n${row.content_chunk}`
-        );
-      })
-      .join('\n\n---\n\n');
-  }
+  // ── Step 3: Build context string & structured source metadata ─────────────
+  const ragSources = buildRagSources(rawChunks);
+  const sources = ragSources.map((source) => source.filename);
+  const contextString = formatRetrievalContext(rawChunks);
 
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
   const messages = buildRetrievalMessages(userQuery, contextString, steps);
@@ -243,6 +376,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   return {
     answer,
     sources,
+    ragSources,
     rawChunks,
   };
 }

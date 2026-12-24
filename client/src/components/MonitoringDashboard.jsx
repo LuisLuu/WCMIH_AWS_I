@@ -146,7 +146,7 @@ export default function MonitoringDashboard({
                   Showing the last successful snapshot.
                 </p>
               )}
-              {/* WCM-85: Plain-English Savings Headline Card */}
+              {/* WCM-85 / WCM-101: Transparent Estimated Savings Headline Card */}
               <div className="mt-5 rounded-2xl border border-[#CFECE2] bg-gradient-to-r from-[#EFFAF6] via-[#F7FCF9] to-[#F4F3FC] p-5">
                 <div className="flex items-start gap-3">
                   <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#DFF4EC] text-[#2A6F5B]">
@@ -155,13 +155,16 @@ export default function MonitoringDashboard({
                   <div className="min-w-0 flex-1">
                     {tierTotalTokens > 0 ? (
                       <>
-                        <p className="text-base font-bold leading-snug text-[#20362F] sm:text-lg">
+                        <p
+                          title="Estimate comparing free-tier tokens used against equivalent premium-tier usage (distinct from cash cost or remaining quota)."
+                          className="text-base font-bold leading-snug text-[#20362F] sm:text-lg"
+                        >
                           <span className="text-[#1F6A54]">{freeSharePercent}%</span> of your usage
-                          ran on free models — saving{' '}
+                          ran on free models —{' '}
                           <span className="font-mono text-[#1F6A54]">
-                            {formatTokens(premiumTokensSaved)}
+                            Est. {formatTokens(premiumTokensSaved)}
                           </span>{' '}
-                          premium tokens today
+                          premium-equivalent tokens saved today
                         </p>
                         <p className="mt-1 text-xs text-[#4C6B62]">
                           {freeRequests.toLocaleString()} free-tier{' '}
@@ -170,6 +173,10 @@ export default function MonitoringDashboard({
                           {premiumRequests === 1 ? 'request' : 'requests'} recorded today (
                           {formatTokens(tierTotalTokens)} total tokens).
                         </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[#5C7970]">
+                          Estimate compares free-tier tokens used against equivalent premium-tier
+                          usage — distinct from cash cost or remaining daily quota.
+                        </p>
                       </>
                     ) : (
                       <>
@@ -177,9 +184,9 @@ export default function MonitoringDashboard({
                           No usage recorded today yet
                         </p>
                         <p className="mt-1 text-xs text-[#4C6B62]">
-                          Free-model savings will appear here after your first request. Routine
-                          prompts run on free models automatically so your premium allowance lasts
-                          longer.
+                          Estimated free-model token savings will appear here after your first
+                          request. Routine prompts run on free models automatically so your premium
+                          allowance lasts longer.
                         </p>
                       </>
                     )}

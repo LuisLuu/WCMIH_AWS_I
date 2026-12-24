@@ -404,7 +404,17 @@ export async function runGraphStream({
         await send("approval_required", approvalPayload);
       }
 
+      const sources = Array.isArray(state?.values?.ragSources)
+        ? state.values.ragSources
+        : [];
+
       if (status === "completed") {
+        if (sources.length > 0) {
+          signal?.throwIfAborted();
+          await send("sources", {
+            sources
+          });
+        }
         await send(
           "workflow_trace",
           createWorkflowTrace("completed", {
@@ -417,7 +427,8 @@ export async function runGraphStream({
 
       signal?.throwIfAborted();
       await send("done", {
-        status
+        status,
+        ...(status === "completed" && sources.length > 0 ? { sources } : {})
       });
 
       const subtaskResults = Array.isArray(state?.values?.subtaskResults)
@@ -427,7 +438,8 @@ export async function runGraphStream({
       return {
         status,
         orchestratorDecision,
-        subtaskResults
+        subtaskResults,
+        sources
       };
     } catch (error) {
       if (isAbortError(error, signal)) {

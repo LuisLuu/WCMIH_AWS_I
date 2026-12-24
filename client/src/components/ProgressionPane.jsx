@@ -215,15 +215,16 @@ function OfficeMapView({ turns }) {
 export default function ProgressionPane({
   turns = [],
   progressionStyle = 'terminal',
+  onChangeStyle,
   onClear,
 }) {
   const hasRestoredTurns = turns.some((turn) => turn?.restored);
 
   return (
     <div className="flex h-full min-h-0 flex-col border-l border-[#E5E1F3] bg-[#FCFBFD]">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAE6F5] bg-white/90 px-3">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 border-[#DFDAEE] bg-[#FAF9FD] px-2.5 py-1 text-[11px] font-bold text-[#3C3785]">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAE6F5] bg-white/90 px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-t-lg border border-b-0 border-[#DFDAEE] bg-[#FAF9FD] px-2.5 py-1 text-[11px] font-bold text-[#3C3785]">
             {progressionStyle === 'office' ? (
               <Building2 className="h-3.5 w-3.5" />
             ) : (
@@ -231,22 +232,57 @@ export default function ProgressionPane({
             )}
             <span>Progression</span>
           </span>
-          <span className="font-mono text-[10px] text-[#8A8EA8]">
+          <span className="truncate font-mono text-[10px] text-[#8A8EA8]">
             {turns.length} prompt{turns.length === 1 ? '' : 's'}
           </span>
         </div>
 
-        {turns.length > 0 && (
-          <button
-            type="button"
-            onClick={onClear}
-            title="Clear trace log"
-            className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-[#7C809C] hover:bg-[#F3F1FC] hover:text-[#2B2E45]"
-          >
-            <Trash2 className="h-3 w-3" />
-            <span>Clear</span>
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {typeof onChangeStyle === 'function' && (
+            <div
+              role="group"
+              aria-label="Progression view style"
+              className="inline-flex rounded-lg border border-[#E2DDF2] bg-[#F6F4FB] p-0.5 text-[10px] font-semibold"
+            >
+              <button
+                type="button"
+                aria-pressed={progressionStyle !== 'office'}
+                onClick={() => onChangeStyle('terminal')}
+                className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
+                  progressionStyle !== 'office'
+                    ? 'bg-white text-[#3C3785] shadow-2xs'
+                    : 'text-[#767A96] hover:text-[#2B2E45]'
+                }`}
+              >
+                Logs
+              </button>
+              <button
+                type="button"
+                aria-pressed={progressionStyle === 'office'}
+                onClick={() => onChangeStyle('office')}
+                className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
+                  progressionStyle === 'office'
+                    ? 'bg-white text-[#3C3785] shadow-2xs'
+                    : 'text-[#767A96] hover:text-[#2B2E45]'
+                }`}
+              >
+                Office
+              </button>
+            </div>
+          )}
+
+          {turns.length > 0 && (
+            <button
+              type="button"
+              onClick={onClear}
+              title="Clear trace log"
+              className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-[#7C809C] hover:bg-[#F3F1FC] hover:text-[#2B2E45]"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {hasRestoredTurns && (

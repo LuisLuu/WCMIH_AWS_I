@@ -335,7 +335,7 @@ export default function ProviderUsageBar({
               <button
                 type="button"
                 onClick={onOpenMonitoring}
-                title={`Free vs. Premium routing: ${tierFreeSharePercent}% Free (${formatCompact(tierFreeTokens)} tok) · ${tierPremiumSharePercent}% Premium (${formatCompact(tierPremiumTokens)} tok)`}
+                title={`Free vs. Premium routing: ${tierFreeSharePercent}% Free (${formatCompact(tierFreeTokens)} tok) · ${tierPremiumSharePercent}% Premium (${formatCompact(tierPremiumTokens)} tok). Est. ${formatCompact(tierPremiumTokensSaved)} premium-equivalent tokens saved today (compares free-tier tokens used against equivalent premium-tier usage — distinct from cash cost or remaining quota).`}
                 className="hidden shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#CFECE2] bg-[#EFFAF6] px-2.5 py-1 text-[11px] font-semibold text-[#2A6F5B] transition-colors hover:border-[#A8DFCC] xl:inline-flex"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-[#36A281]" />
@@ -501,16 +501,27 @@ export default function ProviderUsageBar({
                   </span>
                 </div>
 
-                {/* Section 1.5: Free vs. Premium Tier Split (WCM-81 / WCM-85) */}
+                {/* Section 1.5: Free vs. Premium Tier Split (WCM-81 / WCM-85 / WCM-101) */}
                 <div className="mt-3.5 border-t border-[#EFEBF7] pt-3">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="font-bold text-[#2B2E45]">Free vs. Premium Models</span>
-                    <span className="font-mono text-[10px] font-semibold text-[#2A6F5B]">
+                    <span
+                      title="Estimate comparing free-tier tokens used against equivalent premium-tier usage (distinct from cash cost or remaining quota)."
+                      className="font-mono text-[10px] font-semibold text-[#2A6F5B]"
+                    >
                       {tierTotalTokens > 0
-                        ? `${tierFreeSharePercent}% Free · ${formatCompact(tierPremiumTokensSaved)} saved`
+                        ? `${tierFreeSharePercent}% Free · Est. ${formatCompact(tierPremiumTokensSaved)} saved`
                         : 'No usage yet'}
                     </span>
                   </div>
+
+                  {tierTotalTokens > 0 && (
+                    <p className="mb-1.5 text-[10px] leading-snug text-[#767A96]">
+                      Est. {tierPremiumTokensSaved.toLocaleString()} premium-equivalent tokens saved
+                      today — compares free-tier tokens used against equivalent premium-tier usage
+                      (not cash cost or remaining quota).
+                    </p>
+                  )}
 
                   <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[#EFEBF7]">
                     {tierFreeTokens > 0 && (

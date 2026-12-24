@@ -23,6 +23,8 @@ function formatDocumentType(sourceType) {
 
 const DEVELOPER_MODE_STORAGE_KEY = 'projectv.developerMode';
 const ROUTING_PREFERENCE_STORAGE_KEY = 'projectv.routingPreference';
+const PROGRESSION_STYLE_STORAGE_KEY = 'projectv.progressionStyle';
+const VALID_PROGRESSION_STYLES = new Set(['terminal', 'office']);
 
 const ROUTING_PREFERENCE_OPTIONS = [
   {
@@ -69,6 +71,15 @@ function readInitialRoutingPreference() {
   }
 }
 
+function readInitialProgressionStyle() {
+  try {
+    const stored = window.localStorage.getItem(PROGRESSION_STYLE_STORAGE_KEY);
+    return stored && VALID_PROGRESSION_STYLES.has(stored) ? stored : 'terminal';
+  } catch {
+    return 'terminal';
+  }
+}
+
 function useTelemetrySummary() {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -104,7 +115,9 @@ function useTelemetrySummary() {
 
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
-  const [progressionStyle, setProgressionStyle] = useState('terminal');
+  const [progressionStyle, setProgressionStyle] = useState(
+    readInitialProgressionStyle
+  );
   const [routingPreference, setRoutingPreference] = useState(
     readInitialRoutingPreference
   );
@@ -135,6 +148,19 @@ function AuthenticatedWorkspace({ health }) {
       // ignore storage errors
     }
   }, [routingPreference]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PROGRESSION_STYLE_STORAGE_KEY,
+        VALID_PROGRESSION_STYLES.has(progressionStyle)
+          ? progressionStyle
+          : 'terminal'
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [progressionStyle]);
   
   // Knowledge Vault state
   const [documents, setDocuments] = useState([]);
@@ -305,6 +331,7 @@ function AuthenticatedWorkspace({ health }) {
       {activeView === 'chat' && (
   <ChatArena
     progressionStyle={progressionStyle}
+    onChangeProgressionStyle={setProgressionStyle}
     routingPreference={routingPreference}
     onUsageUpdated={handleUsageUpdated}
     onOpenLibrary={handleOpenLibrary}
@@ -373,7 +400,7 @@ function AuthenticatedWorkspace({ health }) {
               <div>
                 <div className="text-sm font-semibold text-[#2B2E45]">Default Progression View</div>
                 <div className="text-xs text-[#7D829C]">
-                  Choose between Logs (Terminal v1) and Office Map (v2) for the side Progression panel.
+                  Choose between Logs (Terminal v1) and Office Map (v2) for the side Progression panel. Saved automatically on this browser.
                 </div>
               </div>
               <select
