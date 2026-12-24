@@ -20,6 +20,7 @@ import { API_URL, apiRequest, streamChat } from '../services/api.js';
 import { useSessions } from '../context/SessionContext.jsx';
 import ProgressionPane from '../components/ProgressionPane.jsx';
 import MarkdownMessage from '../components/MarkdownMessage.jsx';
+import SourcesFooter from '../components/SourcesFooter.jsx';
 import OrchestratorDecisionCard, {
   formatSpecialistLabel,
   normalizeSubtask,
@@ -196,6 +197,21 @@ function extractMessageDecision(msg) {
 function extractMessageSubtaskResults(msg) {
   const meta = msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : null;
   return Array.isArray(meta?.subtaskResults) ? meta.subtaskResults : undefined;
+}
+
+function extractMessageSources(msg) {
+  const meta = msg?.metadata && typeof msg.metadata === 'object' ? msg.metadata : null;
+  if (!Array.isArray(meta?.sources) || meta.sources.length === 0) {
+    return [];
+  }
+  return meta.sources.filter(
+    (item) =>
+      (typeof item === 'string' && item.trim()) ||
+      (item &&
+        typeof item === 'object' &&
+        typeof (item.filename ?? item.file_name) === 'string' &&
+        String(item.filename ?? item.file_name).trim())
+  );
 }
 
 function buildResolvedOrchestratorDecision(data, resolvedApproval, decision) {
@@ -484,6 +500,7 @@ function buildTurnsFromMessages(messageList, pendingApproval) {
 
 export default function ChatArena({
   progressionStyle = 'terminal',
+  onChangeProgressionStyle,
   routingPreference = 'balanced',
   onUsageUpdated,
   onOpenLibrary,
@@ -755,6 +772,7 @@ export default function ChatArena({
     let assistantAgent = 'specialist';
     let liveOrchestratorDecision = null;
     let liveSubtaskResults = null;
+    let liveSources = null;
     const liveModelSpans = [];
     const liveFailovers = [];
 
@@ -920,6 +938,12 @@ export default function ChatArena({
             }
           }
 
+          if (event === 'sources') {
+            if (Array.isArray(data?.sources) && data.sources.length > 0) {
+              liveSources = data.sources;
+            }
+          }
+
           if (event === 'token') {
             accumulated += data.content || '';
             if (data.agent) assistantAgent = data.agent;
@@ -997,6 +1021,12 @@ export default function ChatArena({
                   : liveFailovers.length > 0
                     ? [...liveFailovers]
                     : null;
+              const finalSources =
+                Array.isArray(data.sources) && data.sources.length > 0
+                  ? data.sources
+                  : Array.isArray(liveSources) && liveSources.length > 0
+                    ? liveSources
+                    : null;
               if (accumulated.trim()) {
                 setMessages((prev) => [
                   ...prev,
@@ -1009,6 +1039,7 @@ export default function ChatArena({
                     finalModelSpan ||
                     finalModelSpans ||
                     finalFailovers ||
+                    finalSources ||
                     (Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0)
                       ? {
                           metadata: {
@@ -1016,6 +1047,7 @@ export default function ChatArena({
                             ...(finalModelSpan ? { modelSpan: finalModelSpan } : {}),
                             ...(finalModelSpans ? { modelSpans: finalModelSpans } : {}),
                             ...(finalFailovers ? { failovers: finalFailovers } : {}),
+                            ...(finalSources ? { sources: finalSources } : {}),
                             ...(Array.isArray(finalSubtaskResults) && finalSubtaskResults.length > 0
                               ? { subtaskResults: finalSubtaskResults }
                               : {}),
@@ -1292,6 +1324,12 @@ export default function ChatArena({
           : Array.isArray(data.subtaskResults) && data.subtaskResults.length > 0
             ? data.subtaskResults
             : undefined;
+      const resolvedSources =
+        decision === 'REJECT'
+          ? undefined
+          : Array.isArray(data.sources) && data.sources.length > 0
+            ? data.sources
+            : undefined;
 
       setMessages((prev) => [
         ...prev,
@@ -1311,6 +1349,7 @@ export default function ChatArena({
               ? { orchestratorDecision: resolvedOrchestratorDecision }
               : {}),
             ...(resolvedSubtaskResults ? { subtaskResults: resolvedSubtaskResults } : {}),
+            ...(resolvedSources ? { sources: resolvedSources } : {}),
           },
           created_at: new Date().toISOString(),
         },
@@ -1706,6 +1745,7 @@ export default function ChatArena({
                   const msgDecision = extractMessageDecision(msg);
                   const msgSubtaskResults = extractMessageSubtaskResults(msg);
                   const msgFailovers = extractMessageFailovers(msg);
+                  const msgSources = extractMessageSources(msg);
 
                   return (
                     <div key={msg.id} className="flex justify-start">
@@ -1753,6 +1793,7 @@ export default function ChatArena({
                             )}
                           </div>
                           <MarkdownMessage content={msg.content} />
+                          {msgSources.length > 0 && <SourcesFooter sources={msgSources} />}
                         </div>
                       </div>
                     </div>
@@ -2033,6 +2074,7 @@ export default function ChatArena({
             <ProgressionPane
               turns={turnTraces}
               progressionStyle={progressionStyle}
+              onChangeStyle={onChangeProgressionStyle}
               onClear={handleClearTraces}
             />
           </div>

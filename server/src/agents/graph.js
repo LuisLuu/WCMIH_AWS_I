@@ -15,14 +15,43 @@ import {
   recordProviderUsage
 } from "../config/models.js";
 import { routeIntent } from "./supervisor.js";
-import { invokeRetrievalAgent } from "./specialists/retrievalAgent.js";
-import { invokeArchitectAgent } from "./specialists/architectAgent.js";
+import {
+  buildRagSources,
+  invokeRetrievalAgent,
+  mergeRagSources
+} from "./specialists/retrievalAgent.js";
+import {
+  invokeArchitectAgent,
+  TRUTHFUL_PLANNING_NOTE
+} from "./specialists/architectAgent.js";
 
 // Re-export invokeRetrievalAgent so test-wcm38 and other callers can import from graph.js
-export { invokeRetrievalAgent, invokeArchitectAgent };
+export { invokeRetrievalAgent, invokeArchitectAgent, TRUTHFUL_PLANNING_NOTE };
 
 const MAX_HISTORY_MESSAGES = 12;
 export const MAX_SUBTASKS = 3;
+
+const PLANNING_SPECIALISTS = new Set(["architect", "infrastructure"]);
+const PLAN_LIKE_PROMPT_RE =
+  /\b(deploy|deployment|provision|provisioning|terraform|cloudformation|kubernetes|k8s|helm|docker|ec2|ecs|eks|rds|s3|vpc|aws|gcp|azure|cloud|infrastructure|ci\/cd|pipeline|migrate|migration|rollout|blueprint|architect(?:ure)?|plan)\b/i;
+
+export function isPlanLikePrompt(prompt = "") {
+  return typeof prompt === "string" && PLAN_LIKE_PROMPT_RE.test(prompt);
+}
+
+function extractRagSourcesFromResult(result) {
+  if (!result || typeof result !== "object") return [];
+  if (Array.isArray(result.ragSources) && result.ragSources.length > 0) {
+    return mergeRagSources([result.ragSources]);
+  }
+  if (Array.isArray(result.rawChunks) && result.rawChunks.length > 0) {
+    return buildRagSources(result.rawChunks);
+  }
+  if (Array.isArray(result.sources) && result.sources.length > 0) {
+    return mergeRagSources([result.sources]);
+  }
+  return [];
+}
 
 export function formatPlannedStepsSection(steps) {
   if (!Array.isArray(steps)) return "";
@@ -35,10 +64,23 @@ export function formatPlannedStepsSection(steps) {
     .join("\n")}`;
 }
 
-export function buildSpecialistSystemPrompt(specialist = "general", steps = []) {
+export function buildSpecialistSystemPrompt(
+  specialist = "general",
+  steps = [],
+  options = {}
+) {
+  const normalizedSpecialist =
+    typeof specialist === "string" && specialist.trim()
+      ? specialist.trim().toLowerCase()
+      : "general";
+  const includePlanningGuardrail =
+    PLANNING_SPECIALISTS.has(normalizedSpecialist) ||
+    isPlanLikePrompt(options?.prompt);
+
   const basePrompt =
     `You are the ${specialist} specialist. Give a clear, accurate answer using the conversation history when relevant. ` +
-    "Do not claim to have performed actions that you have not performed.";
+    "Do not claim to have performed actions that you have not performed." +
+    (includePlanningGuardrail ? ` ${TRUTHFUL_PLANNING_NOTE}` : "");
   const stepsSection = formatPlannedStepsSection(steps);
   return stepsSection ? `${basePrompt}\n\n${stepsSection}` : basePrompt;
 }
@@ -101,6 +143,7 @@ export const GraphState = Annotation.Root({
   rationale: Annotation(),
   subtasks: Annotation(),
   subtaskResults: Annotation(),
+  ragSources: Annotation(),
   human_approval: Annotation(),
   output: Annotation(),
   status: Annotation(),
@@ -128,6 +171,7 @@ async function supervisorNode(state, router = routeIntent, config = {}) {
     rationale: typeof result.rationale === "string" ? result.rationale : null,
     subtasks: Array.isArray(result.subtasks) ? result.subtasks : [],
     subtaskResults: [],
+    ragSources: [],
     status: "routed"
   };
 }
@@ -206,7 +250,9 @@ async function specialistNode(state, config = {}, deps = {}) {
   if (process.env.MOCK_AGENTS === "true" && !deps.hasCustomExecuteModel) {
     output = `MOCK SPECIALIST RESULT: ${state.prompt}`;
   } else {
-    const systemPrompt = buildSpecialistSystemPrompt(specialist, state.steps);
+    const systemPrompt = buildSpecialistSystemPrompt(specialist, state.steps, {
+      prompt: state.prompt
+    });
     const messages = buildSpecialistMessages(state, systemPrompt);
 
     const {
@@ -273,8 +319,10 @@ async function retrievalSpecialistNode(state, config = {}, deps = {}) {
     signal
   });
   const output = result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`;
+  const ragSources = extractRagSourcesFromResult(result);
   return {
     output,
+    ragSources,
     status: "completed",
     specialist: "retrieval",
     messages: [{
@@ -326,6 +374,7 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
     MAX_SUBTASKS
   );
   const subtaskResults = [];
+  const collectedRagSources = [];
 
   for (let i = 0; i < boundedSubtasks.length; i += 1) {
     signal?.throwIfAborted();
@@ -361,6 +410,10 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
           signal
         });
         subtaskOutput = res?.answer || `RETRIEVAL_COMPLETED: ${task}`;
+        const extracted = extractRagSourcesFromResult(res);
+        if (extracted.length > 0) {
+          collectedRagSources.push(extracted);
+        }
       }
     } else if (specialist === "architect") {
       if (process.env.MOCK_AGENTS === "true" && !deps.hasCustomArchitectAgent) {
@@ -379,7 +432,11 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
       if (process.env.MOCK_AGENTS === "true" && !deps.hasCustomExecuteModel) {
         subtaskOutput = `MOCK SUBTASK ${i + 1} [${specialist}/${targetModel}]: ${task}`;
       } else {
-        const systemPrompt = buildSpecialistSystemPrompt(specialist, effectiveSteps);
+        const systemPrompt = buildSpecialistSystemPrompt(
+          specialist,
+          effectiveSteps,
+          { prompt: subtaskPrompt }
+        );
         const messages = buildSpecialistMessages(
           { ...state, prompt: subtaskPrompt },
           systemPrompt
@@ -436,10 +493,12 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
   }
 
   const output = formatMergedSubtaskMarkdown(subtaskResults);
+  const ragSources = mergeRagSources(collectedRagSources);
 
   return {
     output,
     subtaskResults,
+    ragSources,
     status: "completed",
     specialist: state.specialist ?? boundedSubtasks[0]?.specialist ?? "general",
     targetModel: isDowngraded ? "free" : state.targetModel,
