@@ -33,6 +33,10 @@ services:
       DATABASE_URL: postgresql://postgres:mysecretpassword@postgres:5432/project_v
       JWT_SECRET: local-dev-jwt-secret-key-change-in-prod
       LOCAL_KMS_KEY: local-dev-kms-master-key-32bytes
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
     ports:
       - "3001:3001"
     volumes:

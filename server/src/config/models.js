@@ -2,7 +2,12 @@
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOpenAI } from "@langchain/openai";
 import { SimpleChatModel } from "@langchain/core/language_models/chat_models";
-import { getDecryptedApiKey } from "../services/keyRingService.js";
+import {
+  getProviderKeyAliases,
+  getSystemEnvApiKey,
+  getUserProviderApiKey
+} from "../services/keyRingService.js";
+import { MissingApiKeyError } from "../services/userFacingErrors.js";
 import { logModelUsage } from "../services/telemetryService.js";
 import { executeWithProviderFailover } from "../services/modelExecutionGuard.js";
 import { createRateLimitFetch } from "../services/providerLimitsService.js";
@@ -116,18 +121,6 @@ export function resolveUsageTier({ tier = null, modelName = null } = {}) {
   return null;
 }
 
-const PROVIDER_ENV_ALIASES = Object.freeze({
-  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI"],
-  groq: ["GROQ_API_KEY", "GROQ"],
-  openrouter: ["OPENROUTER_API_KEY", "OPENROUTER"]
-});
-
-const PROVIDER_KEY_ALIASES = Object.freeze({
-  gemini: ["google", "gemini_api_key", "google_api_key"],
-  groq: ["groq_api_key"],
-  openrouter: ["openrouter_api_key"]
-});
-
 const PROVIDERS = [
   {
     name: "groq",
@@ -229,20 +222,11 @@ export function prioritizeProviders(providers, preferredProvider) {
 }
 
 export function getProviderAliases(provider) {
-  const key = String(provider || "").trim().toLowerCase();
-  return PROVIDER_KEY_ALIASES[key] || [];
+  return getProviderKeyAliases(provider);
 }
 
 export function getSystemApiKey(provider) {
-  const key = String(provider || "").trim().toLowerCase();
-  const envNames = PROVIDER_ENV_ALIASES[key] || [];
-  for (const envName of envNames) {
-    const value = process.env[envName];
-    if (typeof value === "string" && value.trim()) {
-      return value.trim();
-    }
-  }
-  return undefined;
+  return getSystemEnvApiKey(provider) ?? undefined;
 }
 
 export async function getConfiguredModels(userId, tier = "free") {
@@ -255,20 +239,18 @@ export async function getConfiguredModels(userId, tier = "free") {
   for (const provider of PROVIDERS) {
     const modelName = resolveProviderModelName(provider.name, resolvedTier);
     const fallbackModelNames = resolveFallbackModelNames(provider.name, resolvedTier);
-    const aliases = getProviderAliases(provider.name);
-    let userApiKey = null;
-    if (userId) {
-      for (const name of [provider.name, ...aliases]) {
-        userApiKey = await getDecryptedApiKey(userId, name);
-        if (userApiKey) break;
-      }
-    }
+
+    // Strict WCM-102 precedence: User KeyRing key (fails closed on corrupt key) -> process.env fallback
+    const userApiKey = userId
+      ? await getUserProviderApiKey(userId, provider.name)
+      : null;
 
     if (userApiKey) {
       byokModels.push({
         provider: provider.name,
         modelName,
         tier: resolvedTier,
+        keySource: "user",
         model: provider.create(userApiKey, modelName)
       });
       for (const fallbackModelName of fallbackModelNames) {
@@ -276,6 +258,7 @@ export async function getConfiguredModels(userId, tier = "free") {
           provider: provider.name,
           modelName: fallbackModelName,
           tier: resolvedTier,
+          keySource: "user",
           isFallbackModel: true,
           model: provider.create(userApiKey, fallbackModelName)
         });
@@ -283,11 +266,12 @@ export async function getConfiguredModels(userId, tier = "free") {
     }
 
     const systemApiKey = getSystemApiKey(provider.name);
-    if (systemApiKey) {
+    if (systemApiKey && systemApiKey !== userApiKey) {
       systemModels.push({
         provider: provider.name,
         modelName,
         tier: resolvedTier,
+        keySource: "system",
         model: provider.create(systemApiKey, modelName)
       });
       for (const fallbackModelName of fallbackModelNames) {
@@ -295,6 +279,7 @@ export async function getConfiguredModels(userId, tier = "free") {
           provider: provider.name,
           modelName: fallbackModelName,
           tier: resolvedTier,
+          keySource: "system",
           isFallbackModel: true,
           model: provider.create(systemApiKey, fallbackModelName)
         });
@@ -305,7 +290,9 @@ export async function getConfiguredModels(userId, tier = "free") {
   const primaryConfigured = [...byokModels, ...systemModels];
   const fallbackConfigured = [...byokFallbacks, ...systemFallbacks];
   if (primaryConfigured.length === 0) {
-    throw new Error("NO_AI_PROVIDER_CONFIGURED");
+    throw new MissingApiKeyError({
+      legacyCode: "NO_AI_PROVIDER_CONFIGURED"
+    });
   }
 
   const preferred = providerPreferenceContext.getStore();

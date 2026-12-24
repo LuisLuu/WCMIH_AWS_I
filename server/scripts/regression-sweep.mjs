@@ -34,6 +34,7 @@ const SUITES = [
   'tests/test-wcm86-routing-preference.mjs',
   'tests/test-wcm88-uat-blockers.mjs',
   'tests/test-wcm92-prod-readiness.mjs',
+  'tests/test-wcm100-102.mjs',
 ];
 
 function extractCounts(output) {

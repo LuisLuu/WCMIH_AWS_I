@@ -13,6 +13,7 @@ import vaultRouter from './src/api/routes/vault.js';
 import { isRecoverableStreamRejection } from './src/services/modelExecutionGuard.js';
 import { getStreamErrorDiagnostics } from './src/streaming/streamErrorFormatter.js';
 import { createCorsOptions } from './src/config/proxyCors.js';
+import { mapUserFacingError } from './src/services/userFacingErrors.js';
 const app = express();
 // WCM-92: Trust single reverse-proxy hop (Caddy) so req.ip and req.protocol work accurately behind TLS termination
 app.set('trust proxy', 1);
@@ -79,6 +80,10 @@ app.use((err, req, res, next) => {
   }
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'Invalid JSON payload' });
+  }
+  const mappedUserError = mapUserFacingError(err);
+  if (mappedUserError) {
+    return res.status(mappedUserError.status).json(mappedUserError.body);
   }
   console.error('[server/error]', err);
   const status = Number(err?.status || err?.statusCode || 500);

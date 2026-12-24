@@ -500,6 +500,19 @@ export function createActionsRouter({
 
     const formatted = formatStreamError(error);
     if (
+      formatted.code === "NO_API_KEY_CONFIGURED" ||
+      formatted.code === "NO_AI_PROVIDER_CONFIGURED" ||
+      formatted.code === "KEY_DECRYPTION_FAILED"
+    ) {
+      return res.status(400).json({
+        error: formatted.message,
+        code: formatted.code,
+        message: formatted.message,
+        retryable: false,
+        actionResolved
+      });
+    }
+    if (
       formatted.code === "PROVIDER_UNAVAILABLE" ||
       formatted.code === "RATE_LIMIT_EXCEEDED"
     ) {
