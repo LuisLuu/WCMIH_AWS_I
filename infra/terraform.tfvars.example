@@ -1,0 +1,25 @@
+# Copy to terraform.tfvars (never commit terraform.tfvars).
+aws_region = "ap-southeast-1"
+
+# Restrict SSH strictly to your own public IP (curl -s https://checkip.amazonaws.com)
+ssh_allowed_cidr = "203.0.113.10/32"
+
+# Optional existing EC2 key pair name in ap-southeast-1
+# ec2_key_name = "project-v-keypair"
+
+# Globally unique S3 bucket name for Knowledge Vault originals
+s3_bucket_name   = "project-v-vault-replace-unique"
+s3_force_destroy = false
+
+# RDS PostgreSQL settings (prefer passing db_password via TF_VAR_db_password)
+db_identifier          = "project-v-db"
+db_instance_class      = "db.t4g.micro"
+db_password            = "replace-with-strong-16plus-char-password"
+db_skip_final_snapshot = true
+
+# Optional AWS KMS key ARN if using KMS envelope encryption instead of LOCAL_KMS_KEY
+# kms_key_arn = "arn:aws:kms:ap-southeast-1:123456789012:key/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+
+# Source repo/ref for docker-compose.release.yml fetched by EC2 user_data
+release_repo = "LuisLuu/WCMIH_AWS_I"
+release_ref  = "main"
