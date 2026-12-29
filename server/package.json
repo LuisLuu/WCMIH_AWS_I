@@ -18,6 +18,9 @@
     "test:wcm69": "node tests/test-wcm69-quota-gating.mjs",
     "test:wcm72": "node tests/test-wcm72-stream-hardening.mjs",
     "test:wcm73": "node tests/test-wcm73-keyring-hardening.mjs",
+    "test:wcm103": "node tests/test-wcm103-hardening.mjs",
+    "test:wcm104": "node tests/test-wcm104-tls-and-telemetry.mjs",
+    "test:wcm105": "node tests/test-wcm105-logging-and-migrations.mjs",
     "test:regression": "node scripts/regression-sweep.mjs",
     "db:migrate": "node src/db/migrate.js",
     "db:seed": "node src/db/seed.js"
@@ -41,6 +44,8 @@
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
     "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
     "zod": "^4.6.7"
   }
 }

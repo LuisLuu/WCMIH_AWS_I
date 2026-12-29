@@ -22,7 +22,7 @@ export const LIVE_PROVIDER_MODELS = Object.freeze({
 export const PREMIUM_PROVIDER_MODELS = Object.freeze({
   groq: "openai/gpt-oss-120b",
   openrouter: "google/gemini-2.5-flash",
-  gemini: "gemini-3-flash-preview"
+  gemini: "gemini-3.8-flash"
 });
 
 export const FREE_FALLBACK_MODELS = Object.freeze({

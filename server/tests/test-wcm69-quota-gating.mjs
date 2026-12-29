@@ -261,7 +261,7 @@ try {
   // ---------------------------------------------------------------------------
   await check("Model constants remain unchanged in models.js", () => {
     assert.equal(LIVE_PROVIDER_MODELS.gemini, "gemini-3.5-flash-lite");
-    assert.equal(PREMIUM_PROVIDER_MODELS.gemini, "gemini-3-flash-preview");
+    assert.equal(PREMIUM_PROVIDER_MODELS.gemini, "gemini-3.8-flash");
   });
 
   await check("All configured free-tier live models are exempt from daily spend blocks", () => {

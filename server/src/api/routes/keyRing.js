@@ -1,4 +1,5 @@
 ﻿import express from "express";
+import { logger } from "../../config/logger.js";
 import verifyToken from "../middlewares/auth.js";
 import { createRateLimiter } from "../middlewares/rateLimit.js";
 import {
@@ -66,26 +67,29 @@ function handleError(error, res) {
         code: "INVALID_REQUEST_BODY"
       });
     case "KEY_ENCRYPTION_FAILED":
-      console.error("[keyRing] Key operation failed", {
-        code: "KEY_ENCRYPTION_FAILED"
-      });
+      logger.error(
+        { component: "keyRing", code: "KEY_ENCRYPTION_FAILED" },
+        "Key operation failed"
+      );
       return res.status(503).json({
         error: "Key encryption service unavailable",
         code: "KEY_ENCRYPTION_FAILED"
       });
     case "KEY_DECRYPTION_FAILED":
-      console.error("[keyRing] Key operation failed", {
-        code: "KEY_DECRYPTION_FAILED"
-      });
+      logger.error(
+        { component: "keyRing", code: "KEY_DECRYPTION_FAILED" },
+        "Key operation failed"
+      );
       return res.status(500).json({
         error: "Key operation failed",
         code: "KEY_DECRYPTION_FAILED"
       });
     default:
       // Never log or expose database details, plaintext secrets, or stack traces
-      console.error("[keyRing] Key operation failed", {
-        code: "KEYRING_INTERNAL_ERROR"
-      });
+      logger.error(
+        { component: "keyRing", code: "KEYRING_INTERNAL_ERROR" },
+        "Key operation failed"
+      );
       return res.status(500).json({
         error: "Internal server error",
         code: "KEYRING_INTERNAL_ERROR"

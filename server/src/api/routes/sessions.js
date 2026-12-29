@@ -1,6 +1,7 @@
 ﻿import express from "express";
 import { randomUUID } from "node:crypto";
 import { pool } from "../../config/db.js";
+import { logger } from "../../config/logger.js";
 import { getGraphRuntime } from "../../agents/graphRuntime.js";
 import {
   isSnapshotAwaitingApproval,
@@ -258,9 +259,9 @@ export function createSessionsRouter({
           : [];
       } catch (err) {
         if (db === pool) {
-          console.warn(
-            "[sessions] Falling back to graph snapshot messages:",
-            err.message
+          (req.log || logger).warn(
+            { component: "sessions", err },
+            "Falling back to graph snapshot messages"
           );
         }
       }
@@ -275,9 +276,9 @@ export function createSessionsRouter({
           });
         } catch (err) {
           if (db === pool) {
-            console.warn(
-              "[sessions] Graph state lookup failed during hydration:",
-              err.message
+            (req.log || logger).warn(
+              { component: "sessions", err },
+              "Graph state lookup failed during hydration"
             );
           }
         }
@@ -307,9 +308,9 @@ export function createSessionsRouter({
             );
           } catch (reconcileErr) {
             if (db === pool) {
-              console.warn(
-                "[sessions] Failed to reconcile stale pending actions:",
-                reconcileErr.message
+              (req.log || logger).warn(
+                { component: "sessions", err: reconcileErr },
+                "Failed to reconcile stale pending actions"
               );
             }
           }

@@ -1,6 +1,7 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
 import { buildPoolConfig } from './dbSsl.js';
+import { logger } from './logger.js';
 
 dotenv.config();
 const { Pool } = pg;
@@ -14,9 +15,12 @@ export const pool = new Pool(
 );
 
 export function handlePoolError(err) {
-  const code = err?.code ? ` ${err.code}` : '';
+  const code = err?.code ? String(err.code) : null;
   const message = err?.message || 'Unknown PostgreSQL client error';
-  console.error(`[db] Idle PostgreSQL client error (non-fatal):${code} ${message}`);
+  logger.error(
+    { component: 'db', code, err },
+    `Idle PostgreSQL client error (non-fatal):${code ? ` ${code}` : ''} ${message}`
+  );
 }
 
 pool.on('error', handlePoolError);

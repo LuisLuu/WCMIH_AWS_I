@@ -54,7 +54,7 @@ await test("LIVE_PROVIDER_MODELS and PREMIUM_PROVIDER_MODELS remain untouched", 
   assert.deepEqual(PREMIUM_PROVIDER_MODELS, {
     groq: "openai/gpt-oss-120b",
     openrouter: "google/gemini-2.5-flash",
-    gemini: "gemini-3-flash-preview"
+    gemini: "gemini-3.8-flash"
   });
 });
 

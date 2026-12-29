@@ -61,7 +61,36 @@ These 5 must-fix items will break or misbehave on AWS and are scoped for WCM-92:
 
 ---
 
-## 5. AWS Teardown Runbook
+## 5. Terraform Infrastructure-as-Code (`infra/`)
+
+The 5-service AWS production stack (`ap-southeast-1`: Security Groups, Private S3, Keyless `ProjectV-EC2-Role` + Instance Profile, Private RDS PostgreSQL, and Ubuntu 24.04 EC2 bootstrapped with Docker + `docker-compose.release.yml`) is codified in [`infra/`](../infra/).
+
+```bash
+cd infra
+cp terraform.tfvars.example terraform.tfvars   # set ssh_allowed_cidr, s3_bucket_name, db_password (or export TF_VAR_db_password)
+
+terraform init
+terraform plan
+terraform apply
+```
+
+After `terraform apply`, SSH into the printed `ec2_public_ip`, copy `/opt/project-v/.env.prod.example` to `/opt/project-v/.env.prod`, fill in the RDS endpoint / S3 bucket / secrets, and start the stack:
+
+```bash
+cd /opt/project-v
+docker compose -f docker-compose.release.yml --env-file .env.prod up -d
+```
+
+To tear down all Terraform-managed resources cleanly (set `s3_force_destroy = true` and `db_skip_final_snapshot = true` in `terraform.tfvars` if you want non-empty bucket deletion without a retained final snapshot):
+
+```bash
+cd infra
+terraform destroy
+```
+
+---
+
+## 6. AWS Teardown Runbook (Manual Console Checklist)
 
 Follow this checklist in order in region **`ap-southeast-1`** to tear down the production environment cleanly and eliminate ongoing charges.
 

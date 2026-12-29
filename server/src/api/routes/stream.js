@@ -29,6 +29,7 @@ import {
   sendSSE
 } from "../../streaming/streamService.js";
 import { pool } from "../../config/db.js";
+import { logger } from "../../config/logger.js";
 import express from "express";
 import { randomUUID } from "node:crypto";
 
@@ -60,7 +61,7 @@ export async function loadUserDocumentNames(
       .filter(Boolean)
       .slice(0, limit);
   } catch (err) {
-    console.warn("[stream] Failed to load user document names for routing:", err.message);
+    logger.warn({ component: "stream", err }, "Failed to load user document names for routing");
     return [];
   }
 }
@@ -220,7 +221,7 @@ async function createPendingActionRecord({
     };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
-    console.error("[stream/hitl] Failed to persist pending action:", err.message);
+    logger.error({ component: "stream/hitl", err }, "Failed to persist pending action");
     return {
       specialist,
       targetModel,
@@ -327,7 +328,7 @@ export function createStreamRouter({
         estimatedTokens
       });
     } catch (err) {
-      console.error("[WCM-69] Stream quota reservation failed:", err.message);
+      (req.log || logger).error({ component: "stream/quota", err }, "Stream quota reservation failed");
       return res.status(500).json({
         error: "QUOTA_CHECK_FAILED",
         message: "Failed to verify daily token quota."
@@ -368,7 +369,10 @@ export function createStreamRouter({
         modelName: quotaModelName,
         tokens: quotaReservation.reservedTokens
       }).catch((releaseErr) =>
-        console.error("[WCM-69] Failed to release stream quota after session error:", releaseErr.message)
+        (req.log || logger).error(
+          { component: "stream/quota", err: releaseErr },
+          "Failed to release stream quota after session error"
+        )
       );
     }
     return res.status(err.status || 500).json({
@@ -453,7 +457,7 @@ export function createStreamRouter({
         });
       }
     } catch (releaseErr) {
-      console.error("[WCM-69] Failed to reconcile stream quota:", releaseErr.message);
+      (req.log || logger).error({ component: "stream/quota", err: releaseErr }, "Failed to reconcile stream quota");
     }
   };
 
@@ -594,7 +598,7 @@ export function createStreamRouter({
         agent: assistantAgent,
         metadata: assistantMetadata
       }).catch((err) =>
-        console.error("[stream] Failed to persist assistant message:", err.message)
+        (req.log || logger).error({ component: "stream", err }, "Failed to persist assistant message")
       );
     }
 
@@ -623,10 +627,14 @@ export function createStreamRouter({
       return;
     }
 
-    console.error("[WCM-40] Stream execution failed:", {
-      code: formatStreamError(error).code,
-      cause: getStreamErrorDiagnostics(error)
-    });
+    (req.log || logger).error(
+      {
+        component: "stream",
+        code: formatStreamError(error).code,
+        cause: getStreamErrorDiagnostics(error)
+      },
+      "Stream execution failed"
+    );
 
     if (!res.destroyed && !res.writableEnded) {
       sendSSE(res, "error", formatStreamError(error));

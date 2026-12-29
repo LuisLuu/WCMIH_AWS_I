@@ -193,12 +193,12 @@ await test('Running src/db/seed.js in NODE_ENV=production exits non-zero without
   assert.match(output, /Refusing to run seed\.js in NODE_ENV=production/);
 });
 
-await test('server/Dockerfile keeps WCM-90 ENTRYPOINT and gates db:seed out of production', () => {
+await test('server/Dockerfile keeps WCM-90 ENTRYPOINT and starts API directly without db:migrate or db:seed (WCM-105)', () => {
   const dockerfile = fs.readFileSync(path.join(serverRoot, 'Dockerfile'), 'utf8');
   assert.match(dockerfile, /ENTRYPOINT \["\/usr\/local\/bin\/docker-entrypoint\.sh"\]/);
-  assert.match(dockerfile, /npm run db:migrate/);
-  assert.match(dockerfile, /NODE_ENV.*!=.*production.*npm run db:seed/);
-  assert.match(dockerfile, /npm start/);
+  assert.match(dockerfile, /CMD \["node", "index\.js"\]/);
+  assert.equal(/npm run db:migrate/.test(dockerfile), false);
+  assert.equal(/npm run db:seed/.test(dockerfile), false);
 });
 
 await test('client/src/services/api.js defaults to same-origin in PROD and localhost:3001 in dev', () => {
@@ -256,12 +256,13 @@ await test('Production Caddyfile, client/Dockerfile.prod, and docker-compose.pro
   assert.match(prodCompose, /NODE_ENV:\s*production/);
   assert.match(prodCompose, /dockerfile:\s*client\/Dockerfile\.prod/);
   assert.match(prodCompose, /context:\s*\./);
+  assert.match(prodCompose, /condition:\s*service_completed_successfully/);
   assert.match(prodCompose, /condition:\s*service_healthy/);
   assert.match(prodCompose, /caddy_data:/);
   assert.match(prodCompose, /caddy_config:/);
-  // Both api and web read .env.prod
-  const envFileMatches = prodCompose.match(/-\s*\.env\.prod/g) || [];
-  assert.equal(envFileMatches.length, 2);
+  // migrate, api, and web all read .env.prod
+  const envFileMatches = prodCompose.match(/path:\s*\.env\.prod/g) || [];
+  assert.equal(envFileMatches.length, 3);
 });
 
 console.log(`\nWCM-92: ${passed}/${total} production readiness tests PASSED`);

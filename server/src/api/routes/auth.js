@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { pool } from '../../config/db.js';
+import { logger } from '../../config/logger.js';
 import verifyToken, { AUTH_COOKIE_NAME, getJwtSecret } from '../middlewares/auth.js';
 import { createRateLimiter } from '../middlewares/rateLimit.js';
 
@@ -385,7 +386,10 @@ export function createAuthRouter({
 
       const tokenData = await tokenRes.json().catch(() => null);
       if (!tokenRes.ok || !tokenData?.access_token) {
-        console.error('[auth/google/callback] Token exchange failed:', tokenRes.status);
+        (req.log || logger).error(
+          { component: 'auth/google/callback', upstreamStatus: tokenRes.status },
+          'Google OAuth token exchange failed'
+        );
         return redirectWithAuthError(res, 'oauth_failed', env);
       }
 
@@ -399,7 +403,10 @@ export function createAuthRouter({
 
       const profile = await profileRes.json().catch(() => null);
       if (!profileRes.ok || !profile) {
-        console.error('[auth/google/callback] Userinfo fetch failed:', profileRes.status);
+        (req.log || logger).error(
+          { component: 'auth/google/callback', upstreamStatus: profileRes.status },
+          'Google OAuth userinfo fetch failed'
+        );
         return redirectWithAuthError(res, 'oauth_failed', env);
       }
 
@@ -412,7 +419,7 @@ export function createAuthRouter({
       setAuthSessionCookie(res, user, env);
       return res.redirect(302, `${getClientUrl(env)}/`);
     } catch (err) {
-      console.error('[auth/google/callback] Error:', err);
+      (req.log || logger).error({ component: 'auth/google/callback', err }, 'Google OAuth callback error');
       return redirectWithAuthError(res, 'oauth_failed', env);
     }
   });
@@ -494,7 +501,10 @@ export function createAuthRouter({
 
       const tokenData = await tokenRes.json().catch(() => null);
       if (!tokenRes.ok || tokenData?.error || !tokenData?.access_token) {
-        console.error('[auth/github/callback] Token exchange failed:', tokenRes.status);
+        (req.log || logger).error(
+          { component: 'auth/github/callback', upstreamStatus: tokenRes.status },
+          'GitHub OAuth token exchange failed'
+        );
         return redirectWithAuthError(res, 'oauth_failed', env);
       }
 
@@ -509,7 +519,10 @@ export function createAuthRouter({
 
       const emails = await emailsRes.json().catch(() => null);
       if (!emailsRes.ok || !Array.isArray(emails)) {
-        console.error('[auth/github/callback] Emails fetch failed:', emailsRes.status);
+        (req.log || logger).error(
+          { component: 'auth/github/callback', upstreamStatus: emailsRes.status },
+          'GitHub OAuth emails fetch failed'
+        );
         return redirectWithAuthError(res, 'oauth_failed', env);
       }
 
@@ -526,7 +539,7 @@ export function createAuthRouter({
       setAuthSessionCookie(res, user, env);
       return res.redirect(302, `${getClientUrl(env)}/`);
     } catch (err) {
-      console.error('[auth/github/callback] Error:', err);
+      (req.log || logger).error({ component: 'auth/github/callback', err }, 'GitHub OAuth callback error');
       return redirectWithAuthError(res, 'oauth_failed', env);
     }
   });
@@ -560,7 +573,7 @@ export function createAuthRouter({
       const user = sanitizeUser(result.rows[0]);
       return issueAuthSession(res, user, 201, env);
     } catch (err) {
-      console.error('[auth/register] Error:', err);
+      (req.log || logger).error({ component: 'auth/register', err }, 'User registration failed');
       if (isDbUnavailableError(err)) {
         return res.status(503).json({
           error: DB_UNAVAILABLE_USER_MESSAGE,
@@ -596,7 +609,7 @@ export function createAuthRouter({
       const user = sanitizeUser(row);
       return issueAuthSession(res, user, 200, env);
     } catch (err) {
-      console.error('[auth/login] Error:', err);
+      (req.log || logger).error({ component: 'auth/login', err }, 'User login failed');
       if (isDbUnavailableError(err)) {
         return res.status(503).json({
           error: DB_UNAVAILABLE_USER_MESSAGE,
@@ -630,7 +643,7 @@ export function createAuthRouter({
 
       return res.json({ user: sanitizeUser(result.rows[0]) });
     } catch (err) {
-      console.error('[auth/me] Error:', err);
+      (req.log || logger).error({ component: 'auth/me', err }, 'Failed to load user profile');
       if (isDbUnavailableError(err)) {
         return res.status(503).json({
           error: DB_UNAVAILABLE_USER_MESSAGE,
@@ -685,7 +698,7 @@ export function createAuthRouter({
       const user = sanitizeUser(result.rows[0]);
       return issueAuthSession(res, user, 200, env);
     } catch (err) {
-      console.error('[auth/demo-token] Error:', err);
+      (req.log || logger).error({ component: 'auth/demo-token', err }, 'Failed to issue demo token');
       if (isDbUnavailableError(err)) {
         return res.status(503).json({
           error: DB_UNAVAILABLE_USER_MESSAGE,

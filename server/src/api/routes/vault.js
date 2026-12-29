@@ -35,31 +35,52 @@ function validateFileBuffer(file) {
   return null;
 }
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB limit
-  },
-  fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    const allowedMimes = ALLOWED_MIME_BY_EXT[ext];
+export const DEFAULT_MAX_UPLOAD_MB = 10;
 
-    if (!allowedMimes || !allowedMimes.includes(file.mimetype)) {
-      return cb(
-        new Error('INVALID_FILE_TYPE: Only valid .txt, .md, or .pdf files are supported.')
-      );
-    }
+export function resolveMaxUploadMb(env = process.env) {
+  const raw = env?.MAX_UPLOAD_MB;
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return DEFAULT_MAX_UPLOAD_MB;
+  }
+  const parsed = Number(String(raw).trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_UPLOAD_MB;
+}
 
-    return cb(null, true);
-  },
-});
+function createUploadMiddleware(maxUploadMb) {
+  const maxBytes = Math.max(1, Math.floor(maxUploadMb * 1024 * 1024));
+  return multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: maxBytes,
+    },
+    fileFilter: (req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const allowedMimes = ALLOWED_MIME_BY_EXT[ext];
+
+      if (!allowedMimes || !allowedMimes.includes(file.mimetype)) {
+        return cb(
+          new Error('INVALID_FILE_TYPE: Only valid .txt, .md, or .pdf files are supported.')
+        );
+      }
+
+      return cb(null, true);
+    },
+  });
+}
 
 export function createVaultRouter({
   ingest = ingestDocument,
   db = pool,
   deleteFile = deleteOriginalFile,
+  env = process.env,
+  maxUploadMb = resolveMaxUploadMb(env),
 } = {}) {
   const router = express.Router();
+  const effectiveMaxUploadMb =
+    Number.isFinite(Number(maxUploadMb)) && Number(maxUploadMb) > 0
+      ? Number(maxUploadMb)
+      : DEFAULT_MAX_UPLOAD_MB;
+  const upload = createUploadMiddleware(effectiveMaxUploadMb);
 
   /**
    * POST /api/vault/upload
@@ -70,7 +91,7 @@ export function createVaultRouter({
         if (err instanceof multer.MulterError) {
           const message =
             err.code === 'LIMIT_FILE_SIZE'
-              ? 'File exceeds the 10MB upload limit.'
+              ? `File exceeds the ${effectiveMaxUploadMb}MB upload limit.`
               : err.message;
           return res.status(400).json({
             error: message,

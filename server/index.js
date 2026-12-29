@@ -14,6 +14,7 @@ import { isRecoverableStreamRejection } from './src/services/modelExecutionGuard
 import { getStreamErrorDiagnostics } from './src/streaming/streamErrorFormatter.js';
 import { createCorsOptions } from './src/config/proxyCors.js';
 import { mapUserFacingError } from './src/services/userFacingErrors.js';
+import { createHttpLogger, logger } from './src/config/logger.js';
 const app = express();
 // WCM-92: Trust single reverse-proxy hop (Caddy) so req.ip and req.protocol work accurately behind TLS termination
 app.set('trust proxy', 1);
@@ -24,6 +25,7 @@ if (!CLIENT_URL || !process.env.JWT_SECRET) {
   throw new Error('Missing CLIENT_URL or JWT_SECRET');
 }
 
+app.use(createHttpLogger(logger));
 app.use(cors(createCorsOptions(process.env)));
 
 app.use(express.json({ limit: '100kb' }));
@@ -85,7 +87,7 @@ app.use((err, req, res, next) => {
   if (mappedUserError) {
     return res.status(mappedUserError.status).json(mappedUserError.body);
   }
-  console.error('[server/error]', err);
+  (req.log || logger).error({ component: 'server', reqId: req.id, err }, 'Unhandled Express error');
   const status = Number(err?.status || err?.statusCode || 500);
   return res.status(status).json({
     error: status >= 500 ? 'Internal server error' : err.message,
@@ -97,18 +99,22 @@ app.use((err, req, res, next) => {
 // without swallowing genuine programming bugs.
 process.on('unhandledRejection', (reason) => {
   if (isRecoverableStreamRejection(reason)) {
-    console.warn('[server/stream-rejection] Ignored transient stream/abort rejection:', {
-      cause: getStreamErrorDiagnostics(reason),
-    });
+    logger.warn(
+      {
+        component: 'server/stream-rejection',
+        cause: getStreamErrorDiagnostics(reason),
+      },
+      'Ignored transient stream/abort rejection'
+    );
     return;
   }
 
-  console.error('[server/fatal] Unhandled promise rejection:', reason);
+  logger.fatal({ component: 'server/fatal', err: reason }, 'Unhandled promise rejection');
   setImmediate(() => {
     throw reason instanceof Error ? reason : new Error(String(reason));
   });
 });
 
 app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+  logger.info({ component: 'server', port: PORT }, `Server running on http://localhost:${PORT}`);
 });

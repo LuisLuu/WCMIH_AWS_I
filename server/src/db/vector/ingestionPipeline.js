@@ -1,5 +1,6 @@
 import { pool } from '../../config/db.js';
 import { embedDocuments } from '../../config/embeddings.js';
+import { logger, redactSensitiveText } from '../../config/logger.js';
 import { createRequire } from 'module';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -46,7 +47,17 @@ function classifyStorageError(err) {
   throw err;
 }
 
-function classifyEmbeddingError(err) {
+const ingestionLogger = logger.child({ component: 'ingestion' });
+
+export function sanitizeEmbeddingLogMessage(raw) {
+  return redactSensitiveText(raw);
+}
+
+const defaultEmbeddingErrorLogger = (message, details) => {
+  ingestionLogger.error(details, message);
+};
+
+export function classifyEmbeddingError(err, { logError = defaultEmbeddingErrorLogger } = {}) {
   if (
     err instanceof DocumentIngestionError ||
     isMissingApiKeyError(err) ||
@@ -55,8 +66,10 @@ function classifyEmbeddingError(err) {
     throw err;
   }
 
-  const status = Number(err?.status ?? err?.statusCode ?? err?.response?.status);
-  const code = String(err?.code ?? '').trim().toUpperCase();
+  const status = Number(
+    err?.status ?? err?.statusCode ?? err?.response?.status ?? err?.cause?.status
+  );
+  const code = String(err?.code ?? err?.cause?.code ?? '').trim().toUpperCase();
   const message = String(err?.message ?? '');
 
   if (
@@ -79,6 +92,19 @@ function classifyEmbeddingError(err) {
     /resource_exhausted|quota|rate limit|overloaded|unavailable|econnrefused|etimedout|econnreset|enotfound|fetch failed/i.test(message) ||
     /ECONNREFUSED|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN/.test(code)
   ) {
+    const sanitizedMessage = sanitizeEmbeddingLogMessage(message);
+    const causeRaw = err?.cause
+      ? (typeof err.cause === 'object' ? err.cause.message ?? String(err.cause) : String(err.cause))
+      : null;
+    const sanitizedCause = causeRaw ? sanitizeEmbeddingLogMessage(causeRaw) : undefined;
+
+    logError('[ingestion] Embedding provider unavailable:', {
+      status: Number.isFinite(status) ? status : null,
+      code: code || null,
+      message: sanitizedMessage,
+      ...(sanitizedCause ? { cause: sanitizedCause } : {})
+    });
+
     throw new DocumentIngestionError(
       'EMBEDDING_PROVIDER_UNAVAILABLE',
       503,
@@ -132,7 +158,10 @@ export async function extractTextFromBuffer(buffer, originalname = '', mimetype 
       if (err instanceof DocumentIngestionError) {
         throw err;
       }
-      console.warn(`[ingestion] Failed to parse PDF with pdf-parse (${err.message}).`);
+      ingestionLogger.warn(
+        { err },
+        `Failed to parse PDF with pdf-parse (${sanitizeEmbeddingLogMessage(err.message)})`
+      );
       throw new DocumentIngestionError(
         'UNPARSEABLE_DOCUMENT',
         422,

@@ -1,4 +1,5 @@
 import { pool } from "../../config/db.js";
+import { logger } from "../../config/logger.js";
 import express from "express";
 import { getTelemetrySummary } from "../../services/telemetrySummaryService.js";
 
@@ -21,9 +22,10 @@ router.get("/summary", async (req, res) => {
 
     return res.status(200).json(summary);
   } catch (error) {
-    console.error("[WCM-56] Telemetry summary failed", {
-      code: "TELEMETRY_SUMMARY_FAILED"
-    });
+    (req.log || logger).error(
+      { component: "telemetry", code: "TELEMETRY_SUMMARY_FAILED" },
+      "Telemetry summary failed"
+    );
 
     return res.status(500).json({
       error: "TELEMETRY_SUMMARY_FAILED"
