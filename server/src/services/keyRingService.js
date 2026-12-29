@@ -52,6 +52,37 @@ export function getSystemEnvApiKey(provider, env = process.env) {
   return null;
 }
 
+export function listSystemFallbackProviders(env = process.env) {
+  return CANONICAL_PROVIDERS.filter((provider) =>
+    Boolean(getSystemEnvApiKey(provider, env))
+  );
+}
+
+export function hasSystemFallbackApiKey(env = process.env) {
+  return listSystemFallbackProviders(env).length > 0;
+}
+
+export function computeKeyReadiness(userProviders, env = process.env) {
+  const providers = Array.isArray(userProviders) ? userProviders : [];
+  const hasUserKey = providers.length > 0;
+  const hasServerFallbackKey = hasSystemFallbackApiKey(env);
+
+  return {
+    providers,
+    hasUserKey,
+    hasServerFallbackKey,
+    hasAnyConfiguredKey: hasUserKey || hasServerFallbackKey
+  };
+}
+
+export async function getKeyReadiness(userId, { env = process.env } = {}) {
+  const providers = await listApiKeys(userId);
+  if (providers === null) {
+    return null;
+  }
+  return computeKeyReadiness(providers, env);
+}
+
 export const ALLOWED_PROVIDERS = Object.freeze(
   new Set([...CANONICAL_PROVIDERS, ...PROVIDER_ALIASES])
 );

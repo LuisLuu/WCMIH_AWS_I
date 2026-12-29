@@ -39,6 +39,7 @@ const SUITES = [
   'tests/test-wcm103-hardening.mjs',
   'tests/test-wcm104-tls-and-telemetry.mjs',
   'tests/test-wcm105-logging-and-migrations.mjs',
+  'tests/test-wcm109-onboarding-readiness.mjs',
 ];
 
 function extractCounts(output) {

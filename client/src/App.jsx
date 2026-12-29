@@ -7,6 +7,7 @@ import ChatArena from './pages/ChatArena.jsx';
 import WorkspaceShell from './layouts/WorkspaceShell.jsx';
 import MonitoringDashboard from './components/MonitoringDashboard.jsx';
 import { apiRequest } from './services/api.js';
+import { resolveKeyReadiness } from './utils/keyReadiness.js';
 
 function formatDocumentType(sourceType) {
   if (!sourceType) return 'Document';
@@ -177,15 +178,37 @@ function AuthenticatedWorkspace({ health }) {
 
   // Key Ring state
   const [providers, setProviders] = useState([]);
+  const [hasServerFallbackKey, setHasServerFallbackKey] = useState(false);
+  const [hasAnyConfiguredKey, setHasAnyConfiguredKey] = useState(true);
+  const [keyStatusLoaded, setKeyStatusLoaded] = useState(false);
+  const [quickStartDismissed, setQuickStartDismissed] = useState(false);
   const [keyProvider, setKeyProvider] = useState('gemini');
   const [keyValue, setKeyValue] = useState('');
   const [keyMsg, setKeyMsg] = useState('');
   const [keyError, setKeyError] = useState('');
 
+  const loadKeys = useCallback(async () => {
+    setKeyError('');
+    try {
+      const data = await apiRequest('/api/keys/status');
+      const readiness = resolveKeyReadiness(data);
+      setProviders(readiness.providers);
+      setHasServerFallbackKey(readiness.hasServerFallbackKey);
+      setHasAnyConfiguredKey(readiness.hasAnyConfiguredKey);
+      setKeyStatusLoaded(true);
+    } catch (err) {
+      setKeyError(err.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadKeys();
+  }, [loadKeys]);
+
   useEffect(() => {
     if (activeView === 'vault') loadDocuments();
     if (activeView === 'keys') loadKeys();
-  }, [activeView]);
+  }, [activeView, loadKeys]);
 
   async function loadDocuments() {
     setVaultError('');
@@ -261,16 +284,6 @@ function AuthenticatedWorkspace({ health }) {
     }
   }
 
-  async function loadKeys() {
-    setKeyError('');
-    try {
-      const data = await apiRequest('/api/keys');
-      setProviders(data.providers || []);
-    } catch (err) {
-      setKeyError(err.message);
-    }
-  }
-
   async function handleSaveKey(e) {
     e.preventDefault();
     if (!keyProvider.trim() || !keyValue.trim()) return;
@@ -283,6 +296,7 @@ function AuthenticatedWorkspace({ health }) {
       });
       setKeyMsg(`Saved API key for ${keyProvider}.`);
       setKeyValue('');
+      setQuickStartDismissed(false);
       await loadKeys();
       setKeysRefreshKey((k) => k + 1);
       handleUsageUpdated();
@@ -314,6 +328,10 @@ function AuthenticatedWorkspace({ health }) {
   function handleOpenLibrary() {
     setActiveView('vault');
   }
+
+  function handleOpenApiKeys() {
+    setActiveView('keys');
+  }
   
   return (
     <WorkspaceShell
@@ -335,6 +353,11 @@ function AuthenticatedWorkspace({ health }) {
     routingPreference={routingPreference}
     onUsageUpdated={handleUsageUpdated}
     onOpenLibrary={handleOpenLibrary}
+    onOpenApiKeys={handleOpenApiKeys}
+    hasAnyConfiguredKey={hasAnyConfiguredKey}
+    keyStatusLoaded={keyStatusLoaded}
+    quickStartDismissed={quickStartDismissed}
+    onDismissQuickStart={() => setQuickStartDismissed(true)}
   />
 )}
 
@@ -565,9 +588,9 @@ function AuthenticatedWorkspace({ health }) {
               Your API Keys
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-[#767A96]">
-              Optional — Project V works out of the box with built-in quota. Add your own key
-              anytime to use your own provider quota. Keys are encrypted on the server and never
-              shown again.
+              {keyStatusLoaded && !hasServerFallbackKey
+                ? 'Add at least one AI provider key (Gemini, Groq, or OpenRouter) to start chatting and indexing documents. Keys are encrypted on the server and never shown again.'
+                : 'Optional — Project V works out of the box with built-in quota. Add your own key anytime to use your own provider quota. Keys are encrypted on the server and never shown again.'}
             </p>
 
             <form
@@ -601,8 +624,17 @@ function AuthenticatedWorkspace({ health }) {
             </form>
 
             {keyMsg && (
-              <div className="mt-4 rounded-xl border border-[#CFECE2] bg-[#EFFAF6] px-3.5 py-2.5 text-xs font-medium text-[#2A6F5B]">
-                {keyMsg}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#CFECE2] bg-[#EFFAF6] px-3.5 py-2.5 text-xs font-medium text-[#2A6F5B]">
+                <span>{keyMsg}</span>
+                {hasAnyConfiguredKey && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('chat')}
+                    className="cursor-pointer rounded-full border border-[#A8DFCC] bg-white px-3 py-1 text-[11px] font-semibold text-[#2A6F5B] transition-colors hover:bg-[#E7F7F1]"
+                  >
+                    Go to Chat
+                  </button>
+                )}
               </div>
             )}
             {keyError && (
@@ -614,7 +646,9 @@ function AuthenticatedWorkspace({ health }) {
             <div className="mt-5 space-y-2">
               {providers.length === 0 ? (
                 <p className="py-6 text-center text-xs text-[#8C90AA]">
-                  No personal keys added — you&apos;re using Project V&apos;s built-in quota.
+                  {keyStatusLoaded && !hasServerFallbackKey
+                    ? 'No API keys saved yet — add a key above to start chatting.'
+                    : "No personal keys added — you're using Project V's built-in quota."}
                 </p>
               ) : (
                 providers.map((item) => {
