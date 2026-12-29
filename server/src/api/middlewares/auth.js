@@ -1,4 +1,5 @@
 ﻿import jwt from 'jsonwebtoken';
+import { logger } from '../../config/logger.js';
 
 export const AUTH_COOKIE_NAME = 'pv_token';
 
@@ -39,8 +40,9 @@ const isWeak =
 
   if (!isProd && isWeak && !warnedWeakDevSecret) {
     warnedWeakDevSecret = true;
-    console.warn(
-      '[auth] WARNING: JWT_SECRET is shorter than 32 characters or uses a common placeholder. Rotate it before production.'
+    logger.warn(
+      { component: 'auth' },
+      'JWT_SECRET is shorter than 32 characters or uses a common placeholder. Rotate it before production.'
     );
   }
 
@@ -71,7 +73,7 @@ function verifyToken(req, res, next) {
   try {
     secret = getJwtSecret();
   } catch (err) {
-    console.error('[auth] Configuration error:', err.message);
+    (req.log || logger).error({ component: 'auth', err }, 'Authentication configuration error');
     return res.status(500).json({ error: 'Authentication service misconfigured' });
   }
 

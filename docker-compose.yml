@@ -24,6 +24,7 @@ services:
       dockerfile: Dockerfile
     container_name: project_v_api
     restart: unless-stopped
+    command: ["sh", "-c", "npm run db:migrate && npm run db:seed && npm start"]
     depends_on:
       postgres:
         condition: service_healthy

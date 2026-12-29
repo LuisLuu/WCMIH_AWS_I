@@ -1,5 +1,6 @@
 
 import express from "express";
+import { logger } from "../../config/logger.js";
 import { executeGuardedMock } from
   "../../services/modelExecutionGuard.js";
 
@@ -45,7 +46,7 @@ router.post("/mock", async (req, res) => {
 
     return res.status(200).json(result);
   } catch (error) {
-    console.error("WCM-30 execution failed:", error.message);
+    (req.log || logger).error({ component: "wcm30", err: error }, "WCM-30 execution failed");
 
     return res.status(500).json({
       error: "WCM30_EXECUTION_FAILED"

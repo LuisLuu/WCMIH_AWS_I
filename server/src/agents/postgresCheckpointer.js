@@ -1,6 +1,7 @@
 import pg from "pg";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { buildDbSslConfig } from "../config/dbSsl.js";
+import { logger } from "../config/logger.js";
 
 const { Pool } = pg;
 
@@ -20,9 +21,9 @@ export async function createPostgresCheckpointer(env = process.env) {
       ssl,
     });
     checkpointerPool.on("error", (err) => {
-      console.error(
-        "Unexpected error on the LangGraph PostgreSQL checkpointer pool:",
-        err
+      logger.error(
+        { component: "postgresCheckpointer", err },
+        "Unexpected error on the LangGraph PostgreSQL checkpointer pool"
       );
     });
     checkpointer = new PostgresSaver(checkpointerPool);

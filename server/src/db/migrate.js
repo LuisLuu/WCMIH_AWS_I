@@ -1,21 +1,26 @@
 import fs from 'fs';
 import path from 'path';
 import { pool } from '../config/db.js';
+import { logger } from '../config/logger.js';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MIGRATION_LOCK_NAMESPACE = 0x57434d;
 const MIGRATION_LOCK_ID = 60;
+const migrateLogger = logger.child({ component: 'db/migrate' });
 
 async function runMigrations() {
   const client = await pool.connect();
   try {
-    console.log('--- 1. Checking database connection ---');
+    migrateLogger.info('Checking database connection');
     const testRes = await client.query('SELECT NOW() AS current_time');
-    console.log('✅ Connected successfully! Server time:', testRes.rows[0].current_time);
+    migrateLogger.info(
+      { serverTime: testRes.rows[0].current_time },
+      'Connected to PostgreSQL successfully'
+    );
 
-    console.log('\n--- 2. Running migration files ---');
+    migrateLogger.info('Running migration files');
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         migration_name TEXT PRIMARY KEY,
@@ -41,7 +46,7 @@ async function runMigrations() {
         );
         if (applied.rowCount > 0) {
           await client.query('COMMIT');
-          console.log(`⏭️ Skipping already applied migration: ${file}`);
+          migrateLogger.info({ migration: file }, 'Skipping already applied migration');
           continue;
         }
 
@@ -63,7 +68,7 @@ async function runMigrations() {
               [file]
             );
             await client.query('COMMIT');
-            console.log(`⏭️ Recorded existing schema for migration: ${file}`);
+            migrateLogger.info({ migration: file }, 'Recorded existing schema for migration');
             continue;
           }
         }
@@ -71,31 +76,31 @@ async function runMigrations() {
         const sql = fs
           .readFileSync(path.join(migrationsDir, file), 'utf8')
           .replace(/^\uFEFF/, '');
-        console.log(`Running: ${file}...`);
+        migrateLogger.info({ migration: file }, 'Applying migration');
         await client.query(sql);
         await client.query(
           'INSERT INTO schema_migrations (migration_name) VALUES ($1)',
           [file]
         );
         await client.query('COMMIT');
-        console.log(`✅ Completed: ${file}`);
+        migrateLogger.info({ migration: file }, 'Completed migration');
       } catch (err) {
         await client.query('ROLLBACK');
         throw err;
       }
     }
 
-    console.log('\n--- 3. Checking pgvector extension ---');
+    migrateLogger.info('Checking pgvector extension');
     const extRes = await client.query("SELECT extname FROM pg_extension WHERE extname = 'vector'");
     if (extRes.rows.length > 0) {
-      console.log('✅ The pgvector extension is enabled.');
+      migrateLogger.info({ extension: 'vector' }, 'The pgvector extension is enabled');
     } else {
-      console.warn('⚠️ Warning: The vector extension was not found.');
+      migrateLogger.warn({ extension: 'vector' }, 'The vector extension was not found');
     }
 
-    console.log('\n🎉 All migrations completed successfully!');
+    migrateLogger.info('All migrations completed successfully');
   } catch (err) {
-    console.error('❌ An error occurred:', err);
+    migrateLogger.error({ err }, 'Database migration failed');
     process.exitCode = 1;
   } finally {
     client.release();

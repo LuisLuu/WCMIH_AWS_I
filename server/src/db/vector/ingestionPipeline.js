@@ -1,5 +1,6 @@
 import { pool } from '../../config/db.js';
 import { embedDocuments } from '../../config/embeddings.js';
+import { logger, redactSensitiveText } from '../../config/logger.js';
 import { createRequire } from 'module';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -46,24 +47,17 @@ function classifyStorageError(err) {
   throw err;
 }
 
-const API_KEY_PATTERNS = [
-  /AIza[0-9A-Za-z_-]{8,}/g,
-  /gsk_[0-9A-Za-z_-]{8,}/g,
-  /sk-(?:or-v1-|proj-)?[0-9A-Za-z_-]{8,}/g
-];
+const ingestionLogger = logger.child({ component: 'ingestion' });
 
 export function sanitizeEmbeddingLogMessage(raw) {
-  if (raw === undefined || raw === null) return '';
-  let text = String(raw);
-  for (const pattern of API_KEY_PATTERNS) {
-    text = text.replace(pattern, '[REDACTED_API_KEY]');
-  }
-  text = text.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
-  text = text.replace(/([?&](?:key|api_key|apikey|token)=)[^&\s'"]+/gi, '$1[REDACTED]');
-  return text;
+  return redactSensitiveText(raw);
 }
 
-export function classifyEmbeddingError(err, { logError = console.error } = {}) {
+const defaultEmbeddingErrorLogger = (message, details) => {
+  ingestionLogger.error(details, message);
+};
+
+export function classifyEmbeddingError(err, { logError = defaultEmbeddingErrorLogger } = {}) {
   if (
     err instanceof DocumentIngestionError ||
     isMissingApiKeyError(err) ||
@@ -164,7 +158,10 @@ export async function extractTextFromBuffer(buffer, originalname = '', mimetype 
       if (err instanceof DocumentIngestionError) {
         throw err;
       }
-      console.warn(`[ingestion] Failed to parse PDF with pdf-parse (${err.message}).`);
+      ingestionLogger.warn(
+        { err },
+        `Failed to parse PDF with pdf-parse (${sanitizeEmbeddingLogMessage(err.message)})`
+      );
       throw new DocumentIngestionError(
         'UNPARSEABLE_DOCUMENT',
         422,

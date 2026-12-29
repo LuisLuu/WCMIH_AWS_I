@@ -1,6 +1,7 @@
 ﻿import express from "express";
 import { Command } from "@langchain/langgraph";
 import { pool } from "../../config/db.js";
+import { logger } from "../../config/logger.js";
 import { getGraph } from "../../agents/graphRuntime.js";
 import {
   normalizeModelTier,
@@ -443,9 +444,9 @@ export function createActionsRouter({
           reservedTokens: reservedQuotaTokens,
           actualTokens: actualTokensUsed
         }).catch((reconcileErr) =>
-          console.error(
-            "[WCM-69] Failed to reconcile approval quota:",
-            reconcileErr.message
+          (req.log || logger).error(
+            { component: "actions/quota", err: reconcileErr },
+            "Failed to reconcile approval quota"
           )
         );
       }
@@ -480,9 +481,9 @@ export function createActionsRouter({
         modelName: reservedQuotaModel,
         tokens: reservedQuotaTokens
       }).catch((releaseErr) =>
-        console.error(
-          "[WCM-69] Failed to release approval quota after error:",
-          releaseErr.message
+        (req.log || logger).error(
+          { component: "actions/quota", err: releaseErr },
+          "Failed to release approval quota after error"
         )
       );
     }
@@ -498,14 +499,14 @@ export function createActionsRouter({
         );
         actionResolved = true;
       } catch (reconcileErr) {
-        console.error(
-          "[WCM-88] Failed to mark pending action terminal after invoke failure:",
-          reconcileErr.message
+        (req.log || logger).error(
+          { component: "actions", err: reconcileErr },
+          "Failed to mark pending action terminal after invoke failure"
         );
       }
     }
 
-    console.error("Approval workflow failed:", error);
+    (req.log || logger).error({ component: "actions", err: error }, "Approval workflow failed");
 
     const formatted = formatStreamError(error);
     if (

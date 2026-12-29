@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { logger } from './logger.js';
 
 export const DEFAULT_RDS_CA_PATH = '/etc/ssl/certs/rds-global-bundle.pem';
 
@@ -12,9 +13,11 @@ function isExplicitlyFalse(value) {
   return normalized === 'false' || normalized === '0';
 }
 
+const defaultSslWarn = (msg) => logger.warn({ component: 'db/ssl' }, msg);
+
 export function buildDbSslConfig(
   env = process.env,
-  { readFileSync = fs.readFileSync, warn = console.warn } = {}
+  { readFileSync = fs.readFileSync, warn = defaultSslWarn } = {}
 ) {
   if (!isTruthy(env.DATABASE_SSL)) {
     return undefined;
