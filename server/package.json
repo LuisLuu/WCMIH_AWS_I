@@ -21,6 +21,8 @@
     "test:wcm103": "node tests/test-wcm103-hardening.mjs",
     "test:wcm104": "node tests/test-wcm104-tls-and-telemetry.mjs",
     "test:wcm105": "node tests/test-wcm105-logging-and-migrations.mjs",
+    "test:wcm109": "node tests/test-wcm109-onboarding-readiness.mjs",
+    "test:wcm110": "node tests/test-wcm110-localhost-compat.mjs",
     "test:regression": "node scripts/regression-sweep.mjs",
     "db:migrate": "node src/db/migrate.js",
     "db:seed": "node src/db/seed.js"

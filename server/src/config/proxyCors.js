@@ -5,12 +5,22 @@ const DEV_FALLBACK_ORIGINS = [
 
 export function normalizeOrigin(value) {
   if (typeof value !== 'string') return '';
-  return value.trim().replace(/\/+$/, '').toLowerCase();
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin.toLowerCase();
+    }
+  } catch {
+    // Fall back to string normalization for non-URL values
+  }
+  return trimmed.replace(/\/+$/, '').toLowerCase();
 }
 
 export function buildAllowedOrigins(env = process.env) {
   const isProd = env.NODE_ENV === 'production';
-  const candidates = [env.CLIENT_URL];
+  const candidates = [env.CLIENT_URL, env.APP_URL];
 
   if (!isProd) {
     candidates.push(...DEV_FALLBACK_ORIGINS);

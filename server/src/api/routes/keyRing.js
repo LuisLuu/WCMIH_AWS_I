@@ -4,6 +4,7 @@ import verifyToken from "../middlewares/auth.js";
 import { createRateLimiter } from "../middlewares/rateLimit.js";
 import {
   KeyRingError,
+  computeKeyReadiness,
   deleteApiKey,
   isValidUserId,
   listApiKeys,
@@ -100,7 +101,8 @@ function handleError(error, res) {
 export function createKeyRingRouter({
   authMiddleware = verifyToken,
   mutationRateLimiter,
-  service
+  service,
+  env = process.env
 } = {}) {
   const router = express.Router();
   const svc = service || {
@@ -126,6 +128,25 @@ export function createKeyRingRouter({
 
   // Defense-in-depth: all Key Ring APIs require JWT authentication
   router.use(authMiddleware);
+
+  // GET /api/keys/status
+  router.get("/status", async (req, res) => {
+    try {
+      const userId = requireAuthenticatedUserId(req);
+      const providers = await svc.listApiKeys(userId);
+
+      if (providers === null) {
+        return res.status(404).json({
+          error: "User not found",
+          code: "USER_NOT_FOUND"
+        });
+      }
+
+      return res.json(computeKeyReadiness(providers, env));
+    } catch (error) {
+      return handleError(error, res);
+    }
+  });
 
   // GET /api/keys
   router.get("/", async (req, res) => {

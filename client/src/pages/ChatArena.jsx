@@ -6,6 +6,7 @@ import {
   Code2,
   FileText,
   GripVertical,
+  KeyRound,
   Layers,
   PanelRightClose,
   PanelRightOpen,
@@ -21,6 +22,8 @@ import { useSessions } from '../context/SessionContext.jsx';
 import ProgressionPane from '../components/ProgressionPane.jsx';
 import MarkdownMessage from '../components/MarkdownMessage.jsx';
 import SourcesFooter from '../components/SourcesFooter.jsx';
+import OnboardingQuickStartCard from '../components/OnboardingQuickStartCard.jsx';
+import { shouldShowColdStartGuard } from '../utils/keyReadiness.js';
 import OrchestratorDecisionCard, {
   formatSpecialistLabel,
   normalizeSubtask,
@@ -504,6 +507,11 @@ export default function ChatArena({
   routingPreference = 'balanced',
   onUsageUpdated,
   onOpenLibrary,
+  onOpenApiKeys,
+  hasAnyConfiguredKey = true,
+  keyStatusLoaded = false,
+  quickStartDismissed = false,
+  onDismissQuickStart,
 }) {
   const {
     activeSessionId,
@@ -709,7 +717,7 @@ export default function ChatArena({
 
   async function startStream(overridePrompt) {
     const text = (overridePrompt ?? prompt).trim();
-    if (!text || activeRef.current || pendingApproval) return;
+    if (!text || activeRef.current || pendingApproval || needsApiKey) return;
 
     lastPromptRef.current = text;
     const turnId = `turn-${Date.now()}`;
@@ -1460,6 +1468,10 @@ export default function ChatArena({
   }
 
   const busy = ['streaming', 'stopping'].includes(status);
+  const needsApiKey = shouldShowColdStartGuard({
+    keyStatusLoaded,
+    hasAnyConfiguredKey,
+  });
   const isEmpty =
     messages.length === 0 && !streamingText && !streamingDecision && !pendingApproval;
   const showSplitPane = !isEmpty && paneOpen;
@@ -1529,11 +1541,36 @@ export default function ChatArena({
         </div>
       </div>
 
+      {needsApiKey && (
+        <div
+          role="status"
+          aria-label="API key required"
+          className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#F1CD86] bg-[#FFFBF2] px-3.5 py-2.5 text-xs text-[#7A5415] shadow-2xs"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <KeyRound className="h-4 w-4 shrink-0 text-[#D98A1B]" />
+            <span className="font-medium leading-snug">
+              Add an API key to send messages. Free keys work with Gemini, Groq, or OpenRouter.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenApiKeys}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#3A3E59] px-3 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#4B5072]"
+          >
+            <KeyRound className="h-3 w-3" />
+            <span>Open API Keys</span>
+          </button>
+        </div>
+      )}
+
       <div
         className={`flex w-full min-w-0 items-end gap-2 rounded-full border bg-white px-2.5 py-2 shadow-xs transition-colors sm:px-3 ${
-          pendingApproval
-            ? 'border-[#F1CD86] bg-[#FFFDF8]'
-            : 'border-[#DCD7EE] focus-within:border-[#7B74D6]'
+          needsApiKey
+            ? 'border-[#E6E2F2] bg-[#FAF9FD]'
+            : pendingApproval
+              ? 'border-[#F1CD86] bg-[#FFFDF8]'
+              : 'border-[#DCD7EE] focus-within:border-[#7B74D6]'
         }`}
       >
         <button
@@ -1549,13 +1586,15 @@ export default function ChatArena({
         <textarea
           rows={1}
           value={prompt}
-          disabled={busy || Boolean(pendingApproval)}
+          disabled={busy || Boolean(pendingApproval) || needsApiKey}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={
-            pendingApproval
-              ? 'Choose an option on the approval card above to continue...'
-              : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
+            needsApiKey
+              ? 'Add an API key in API Keys to start chatting...'
+              : pendingApproval
+                ? 'Choose an option on the approval card above to continue...'
+                : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
           }
           className="max-h-28 min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
         />
@@ -1572,10 +1611,10 @@ export default function ChatArena({
         ) : (
           <button
             type="button"
-            disabled={!prompt.trim() || Boolean(pendingApproval)}
+            disabled={!prompt.trim() || Boolean(pendingApproval) || needsApiKey}
             onClick={() => startStream()}
             className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#9B7CE3] text-white transition-all hover:bg-[#8260D6] disabled:cursor-not-allowed disabled:opacity-40"
-            title="Send prompt"
+            title={needsApiKey ? 'Add an API key to send prompts' : 'Send prompt'}
           >
             <Send className="h-3.5 w-3.5" />
           </button>
@@ -1586,8 +1625,8 @@ export default function ChatArena({
 
   if (isEmpty && !loadingThread) {
     return (
-      <div className="flex h-full flex-col items-center justify-center overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="flex w-full max-w-2xl flex-col items-center">
+      <div className="flex h-full flex-col items-center overflow-y-auto px-4 py-6 sm:px-6">
+        <div className="my-auto flex w-full max-w-2xl flex-col items-center">
           <h2 className="text-center text-3xl font-bold tracking-tight text-[#2B2E45]">
             What do you want to do today?
           </h2>
@@ -1595,6 +1634,16 @@ export default function ChatArena({
             Project V automatically routes each task to the best free or premium model—and asks
             before using premium quota so your allowance goes further.
           </p>
+
+          {needsApiKey && !quickStartDismissed && (
+            <div className="mt-5 w-full">
+              <OnboardingQuickStartCard
+                onOpenApiKeys={onOpenApiKeys}
+                onOpenDocuments={onOpenLibrary}
+                onDismiss={onDismissQuickStart}
+              />
+            </div>
+          )}
 
           <div className="mt-6 w-full">{composerBlock}</div>
 
@@ -1609,8 +1658,8 @@ export default function ChatArena({
                   <button
                     key={item.label}
                     type="button"
-                    disabled={busy}
-                    title={item.text}
+                    disabled={busy || needsApiKey}
+                    title={needsApiKey ? 'Add an API key to run example prompts' : item.text}
                     onClick={() => startStream(item.text)}
                     className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#DFDCEB] bg-white/90 px-3 py-2 text-left shadow-2xs transition-all hover:-translate-y-0.5 hover:border-[#C5BCE8] hover:shadow-xs disabled:cursor-not-allowed disabled:opacity-60"
                   >
