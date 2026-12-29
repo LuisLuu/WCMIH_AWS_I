@@ -36,6 +36,7 @@ const SUITES = [
   'tests/test-wcm92-prod-readiness.mjs',
   'tests/test-wcm100-102.mjs',
   'tests/test-wcm101-ux-trust.mjs',
+  'tests/test-wcm103-hardening.mjs',
 ];
 
 function extractCounts(output) {

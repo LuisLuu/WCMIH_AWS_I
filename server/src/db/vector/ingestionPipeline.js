@@ -46,7 +46,24 @@ function classifyStorageError(err) {
   throw err;
 }
 
-function classifyEmbeddingError(err) {
+const API_KEY_PATTERNS = [
+  /AIza[0-9A-Za-z_-]{8,}/g,
+  /gsk_[0-9A-Za-z_-]{8,}/g,
+  /sk-(?:or-v1-|proj-)?[0-9A-Za-z_-]{8,}/g
+];
+
+export function sanitizeEmbeddingLogMessage(raw) {
+  if (raw === undefined || raw === null) return '';
+  let text = String(raw);
+  for (const pattern of API_KEY_PATTERNS) {
+    text = text.replace(pattern, '[REDACTED_API_KEY]');
+  }
+  text = text.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
+  text = text.replace(/([?&](?:key|api_key|apikey|token)=)[^&\s'"]+/gi, '$1[REDACTED]');
+  return text;
+}
+
+export function classifyEmbeddingError(err, { logError = console.error } = {}) {
   if (
     err instanceof DocumentIngestionError ||
     isMissingApiKeyError(err) ||
@@ -55,8 +72,10 @@ function classifyEmbeddingError(err) {
     throw err;
   }
 
-  const status = Number(err?.status ?? err?.statusCode ?? err?.response?.status);
-  const code = String(err?.code ?? '').trim().toUpperCase();
+  const status = Number(
+    err?.status ?? err?.statusCode ?? err?.response?.status ?? err?.cause?.status
+  );
+  const code = String(err?.code ?? err?.cause?.code ?? '').trim().toUpperCase();
   const message = String(err?.message ?? '');
 
   if (
@@ -79,6 +98,19 @@ function classifyEmbeddingError(err) {
     /resource_exhausted|quota|rate limit|overloaded|unavailable|econnrefused|etimedout|econnreset|enotfound|fetch failed/i.test(message) ||
     /ECONNREFUSED|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN/.test(code)
   ) {
+    const sanitizedMessage = sanitizeEmbeddingLogMessage(message);
+    const causeRaw = err?.cause
+      ? (typeof err.cause === 'object' ? err.cause.message ?? String(err.cause) : String(err.cause))
+      : null;
+    const sanitizedCause = causeRaw ? sanitizeEmbeddingLogMessage(causeRaw) : undefined;
+
+    logError('[ingestion] Embedding provider unavailable:', {
+      status: Number.isFinite(status) ? status : null,
+      code: code || null,
+      message: sanitizedMessage,
+      ...(sanitizedCause ? { cause: sanitizedCause } : {})
+    });
+
     throw new DocumentIngestionError(
       'EMBEDDING_PROVIDER_UNAVAILABLE',
       503,
