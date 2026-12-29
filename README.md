@@ -11,34 +11,52 @@ Multi-agent orchestration platform with tier-aware LLM routing (Groq, OpenRouter
 
 Run pre-built container images from GitHub Container Registry (`ghcr.io`) directly from any empty directory — `Caddyfile`, static frontend assets, and the AWS RDS CA bundle are baked into the images.
 
-### Local Self-Hosted (`--profile local-db`, no AWS required)
+### Local Self-Hosted (`--profile local-db`, `http://localhost` / `:80`, no AWS required)
 
 ```bash
 # 1. Download the standalone compose file and env template
 curl -fsSLO https://raw.githubusercontent.com/LuisLuu/WCMIH_AWS_I/main/docker-compose.release.yml
 curl -fsSL  https://raw.githubusercontent.com/LuisLuu/WCMIH_AWS_I/main/.env.prod.example -o .env.prod
 
-# 2. Configure local DB, local storage, and generated secrets in .env.prod:
-#    APP_DOMAIN=:80, CLIENT_URL=http://localhost, COOKIE_SECURE=false,
-#    DATABASE_URL=postgresql://postgres:projectv_local_dev@postgres:5432/project_v,
-#    DATABASE_SSL=false, STORAGE_MODE=local,
-#    JWT_SECRET=$(openssl rand -hex 32), LOCAL_KMS_KEY=$(openssl rand -hex 32)
+# 2. Configure .env.prod for local plain-HTTP execution:
+#    APP_DOMAIN=:80                    # or http://localhost (plain HTTP; avoids Caddy ACME/TLS)
+#    APP_URL=http://localhost          # auto-sets COOKIE_SECURE=false & allows http://localhost CORS
+#    CLIENT_URL=http://localhost
+#    OAUTH_CALLBACK_BASE_URL=http://localhost
+#    DATABASE_URL=postgresql://postgres:projectv_local_dev@postgres:5432/project_v
+#    DATABASE_SSL=false
+#    STORAGE_MODE=local
+#    JWT_SECRET=$(openssl rand -hex 32)
+#    LOCAL_KMS_KEY=$(openssl rand -hex 32)
+#    # Optional override: COOKIE_SECURE=false (already derived automatically from http://localhost)
+#    # If port 80 is busy: set HTTP_PORT=8080 and use http://localhost:8080 for APP_URL/CLIENT_URL.
 
 # 3. Start PostgreSQL (pgvector), run migrations once, and boot API + Web UI
 docker compose -f docker-compose.release.yml --profile local-db --env-file .env.prod up -d
 ```
 
-Open `http://localhost` (or set `HTTP_PORT=8080` in `.env.prod` if port 80 is occupied).
+Open `http://localhost` (or `http://localhost:8080` when `HTTP_PORT=8080`). Do **not** set `APP_DOMAIN=localhost` without the `http://` prefix, as Caddy treats bare `localhost` as an internal HTTPS site.
 
-### Production with External Amazon RDS & S3
+### Production with External Amazon RDS & S3 (`https://<domain>`)
 
 ```bash
 # 1. Download the standalone compose file and env template
 curl -fsSLO https://raw.githubusercontent.com/LuisLuu/WCMIH_AWS_I/main/docker-compose.release.yml
 curl -fsSL  https://raw.githubusercontent.com/LuisLuu/WCMIH_AWS_I/main/.env.prod.example -o .env.prod
 
-# 2. Fill .env.prod with your APP_DOMAIN, RDS DATABASE_URL (DATABASE_SSL=true),
-#    STORAGE_MODE=s3, S3_BUCKET, AWS_REGION, JWT_SECRET, and LOCAL_KMS_KEY / AWS_KMS_KEY_ID
+# 2. Configure .env.prod for automatic Let's Encrypt HTTPS + RDS + S3:
+#    APP_DOMAIN=your-app.example.com   # or <ec2-public-ip>.sslip.io for automatic HTTPS
+#    APP_URL=https://your-app.example.com
+#    CLIENT_URL=https://your-app.example.com
+#    OAUTH_CALLBACK_BASE_URL=https://your-app.example.com
+#    # COOKIE_SECURE auto-derives to true for https:// (or set COOKIE_SECURE=true explicitly)
+#    DATABASE_URL=postgresql://postgres:<password>@<rds-endpoint>:5432/project_v
+#    DATABASE_SSL=true
+#    STORAGE_MODE=s3
+#    S3_BUCKET=your-project-v-vault-bucket
+#    AWS_REGION=ap-southeast-1
+#    JWT_SECRET=$(openssl rand -hex 32)
+#    LOCAL_KMS_KEY=$(openssl rand -hex 32) # or AWS_KMS_KEY_ID=<arn>
 
 # 3. Pull images, run one-off migrations against RDS, and start API + Caddy HTTPS proxy
 docker compose -f docker-compose.release.yml --env-file .env.prod up -d

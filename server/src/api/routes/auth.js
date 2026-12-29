@@ -81,12 +81,34 @@ const JWT_OPTIONS = {
   expiresIn: '24h',
 };
 
-function getAuthCookieOptions(env = process.env) {
-  const isProd = env.NODE_ENV === 'production';
-  const sameSite = env.COOKIE_SAMESITE || 'lax';
-  const secure = env.COOKIE_SECURE
-    ? env.COOKIE_SECURE === 'true'
-    : isProd || sameSite === 'none';
+export function resolveCookieSecure(env = process.env, { sameSite = null } = {}) {
+  const explicit = String(env?.COOKIE_SECURE ?? '').trim().toLowerCase();
+  if (explicit === 'true') return true;
+  if (explicit === 'false') return false;
+
+  if (typeof sameSite === 'string' && sameSite.trim().toLowerCase() === 'none') {
+    return true;
+  }
+
+  const appUrl = String(env?.APP_URL || env?.CLIENT_URL || '').trim().toLowerCase();
+  if (appUrl) {
+    if (appUrl.startsWith('https://')) {
+      return true;
+    }
+    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(appUrl)) {
+      return false;
+    }
+    if (appUrl.startsWith('http://')) {
+      return false;
+    }
+  }
+
+  return env?.NODE_ENV === 'production';
+}
+
+export function getAuthCookieOptions(env = process.env) {
+  const sameSite = String(env?.COOKIE_SAMESITE || 'lax').trim().toLowerCase() || 'lax';
+  const secure = resolveCookieSecure(env, { sameSite });
 
   return {
     httpOnly: true,
@@ -97,11 +119,8 @@ function getAuthCookieOptions(env = process.env) {
   };
 }
 
-function getOAuthStateCookieOptions(env = process.env) {
-  const isProd = env.NODE_ENV === 'production';
-  const secure = env.COOKIE_SECURE
-    ? env.COOKIE_SECURE === 'true'
-    : isProd;
+export function getOAuthStateCookieOptions(env = process.env) {
+  const secure = resolveCookieSecure(env);
 
   return {
     httpOnly: true,
@@ -238,7 +257,7 @@ export function getOAuthProviders(env = process.env) {
 }
 
 function getClientUrl(env = process.env) {
-  return String(env.CLIENT_URL || 'http://localhost:5174')
+  return String(env.CLIENT_URL || env.APP_URL || 'http://localhost:5174')
     .trim()
     .replace(/\/+$/, '');
 }

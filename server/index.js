@@ -19,10 +19,10 @@ const app = express();
 // WCM-92: Trust single reverse-proxy hop (Caddy) so req.ip and req.protocol work accurately behind TLS termination
 app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT || 3001);
-const CLIENT_URL = process.env.CLIENT_URL;
+const CLIENT_URL = process.env.CLIENT_URL || process.env.APP_URL;
 
 if (!CLIENT_URL || !process.env.JWT_SECRET) {
-  throw new Error('Missing CLIENT_URL or JWT_SECRET');
+  throw new Error('Missing CLIENT_URL (or APP_URL) or JWT_SECRET');
 }
 
 app.use(createHttpLogger(logger));
