@@ -9,9 +9,8 @@ services:
       - .env.prod
     environment:
       NODE_ENV: production
-    # Optional: mount the AWS RDS CA bundle when using strict DATABASE_SSL_CA verification
-    # volumes:
-    #   - ./certs/rds-global-bundle.pem:/etc/ssl/certs/rds-global-bundle.pem:ro
+      DATABASE_SSL_CA: ${DATABASE_SSL_CA:-/etc/ssl/certs/rds-global-bundle.pem}
+    # AWS RDS global CA bundle is pre-bundled at /etc/ssl/certs/rds-global-bundle.pem in the api image (WCM-104)
     healthcheck:
       test:
         [

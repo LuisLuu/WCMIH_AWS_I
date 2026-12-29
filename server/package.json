@@ -19,6 +19,7 @@
     "test:wcm72": "node tests/test-wcm72-stream-hardening.mjs",
     "test:wcm73": "node tests/test-wcm73-keyring-hardening.mjs",
     "test:wcm103": "node tests/test-wcm103-hardening.mjs",
+    "test:wcm104": "node tests/test-wcm104-tls-and-telemetry.mjs",
     "test:regression": "node scripts/regression-sweep.mjs",
     "db:migrate": "node src/db/migrate.js",
     "db:seed": "node src/db/seed.js"
