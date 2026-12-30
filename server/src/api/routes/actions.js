@@ -4,19 +4,24 @@ import { pool } from "../../config/db.js";
 import { logger } from "../../config/logger.js";
 import { getGraph } from "../../agents/graphRuntime.js";
 import {
+  ALLOWED_PREFERRED_PROVIDERS,
   normalizeModelTier,
   resolveProviderModelName,
-  resolveUsageTier
+  resolveUsageTier,
+  withPreferredProvider
 } from "../../config/models.js";
 import {
   reconcileQuota,
   releaseQuota,
   reserveQuota
 } from "../../services/quotaGuard.js";
+import { withFailoverEventHandler } from "../../services/modelExecutionGuard.js";
+import { recordProviderThrottle } from "../../services/providerLimitsService.js";
 import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
 import { formatStreamError } from "../../streaming/streamErrorFormatter.js";
 
 const DEFAULT_PREMIUM_ESTIMATED_TOKENS = 500;
+const inFlightActionIds = new Set();
 // pending_action_status enum in 005_pending_actions_and_quota.sql allows:
 // 'PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'.
 export const TERMINAL_FAILURE_ACTION_STATUS = "EXPIRED";
@@ -97,7 +102,15 @@ export function createActionsRouter({
     });
   }
 
-  let client;
+  if (inFlightActionIds.has(actionId)) {
+    return res.status(409).json({
+      error: "Action is already being processed",
+      actionResolved: false
+    });
+  }
+  inFlightActionIds.add(actionId);
+
+  let client = null;
   let effectiveTier = "free";
   let reservedQuotaTokens = 0;
   let reservedQuotaModel = null;
@@ -105,7 +118,17 @@ export function createActionsRouter({
   let graphInvokeAttempted = false;
   let lockedActionId = null;
 
+  const releaseClient = () => {
+    if (client) {
+      const active = client;
+      client = null;
+      active.release();
+    }
+  };
+
   try {
+    // Phase 1: Short transaction to verify ownership, PENDING status, and expiry
+    // without holding a row lock or DB pool connection across external LLM execution.
     client = await db.connect();
     await client.query("BEGIN");
 
@@ -124,6 +147,7 @@ export function createActionsRouter({
 
     if (rows.length === 0) {
       await client.query("ROLLBACK");
+      releaseClient();
       return res.status(404).json({
         error: "Action not found"
       });
@@ -134,6 +158,7 @@ export function createActionsRouter({
 
     if (action.status !== "PENDING") {
       await client.query("ROLLBACK");
+      releaseClient();
       return res.status(409).json({
         error: "Action already resolved",
         actionResolved: true
@@ -148,12 +173,17 @@ export function createActionsRouter({
         [TERMINAL_FAILURE_ACTION_STATUS, actionId]
       );
       await client.query("COMMIT");
+      releaseClient();
       return res.status(409).json({
         error: "Action expired",
         actionResolved: true
       });
     }
 
+    await client.query("COMMIT");
+    releaseClient();
+
+    // Phase 2: Inspect checkpoint, reserve quota, and invoke LangGraph with ZERO DB locks held.
     const graph = await resolveGraph();
 
     const config = {
@@ -167,18 +197,27 @@ export function createActionsRouter({
     const awaitingApproval = isSnapshotAwaitingApproval(snapshot);
 
     if (!awaitingApproval) {
-      await client.query(
+      await db.query(
         `UPDATE pending_actions
          SET status = $1, resolved_at = CURRENT_TIMESTAMP
          WHERE id = $2 AND status = 'PENDING'`,
         [TERMINAL_FAILURE_ACTION_STATUS, actionId]
       );
-      await client.query("COMMIT");
       return res.status(409).json({
         error: "Workflow is not awaiting approval",
         actionResolved: true
       });
     }
+
+    const actionPayload = action?.action_payload && typeof action.action_payload === "object"
+      ? action.action_payload
+      : {};
+    const requestedProvider = req.body?.preferredProvider ?? actionPayload.preferredProvider;
+    const preferredProvider =
+      typeof requestedProvider === "string" &&
+      ALLOWED_PREFERRED_PROVIDERS.includes(requestedProvider)
+        ? requestedProvider
+        : undefined;
 
     // WCM-69: Tier-aware quota gating on approval execution.
     // REJECT runs no LLM; DOWNGRADE routes to free tier (exempt);
@@ -189,13 +228,13 @@ export function createActionsRouter({
           ? "free"
           : normalizeModelTier(
               snapshot.values?.targetModel ??
-                action.action_payload?.targetModel ??
+                actionPayload.targetModel ??
                 "premium"
             );
       const quotaProvider =
         process.env.MOCK_AGENTS === "true" && effectiveTier === "premium"
           ? "mock"
-          : "gemini";
+          : (preferredProvider || "gemini");
       const quotaModelName =
         quotaProvider === "mock"
           ? "mock-model"
@@ -214,7 +253,6 @@ export function createActionsRouter({
       });
 
       if (!reservation.allowed) {
-        await client.query("ROLLBACK");
         const status =
           reservation.reason === "DAILY_QUOTA_EXCEEDED" ? 429 : 403;
         return res.status(status).json({
@@ -232,16 +270,17 @@ export function createActionsRouter({
     }
 
     let actualTokensUsed = 0;
-    let sawUsageSpan = false;
+    let sawBillableSpan = false;
     const capturedSpans = [];
+    const capturedFailovers = [];
     const invokeStartedAt = performance.now();
 
     graphInvokeAttempted = true;
     const result = await withTraceSpanHandler(
       (span) => {
         if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
-          sawUsageSpan = true;
           if (isBillablePremiumSpan(span, { decision, effectiveTier })) {
+            sawBillableSpan = true;
             actualTokensUsed += span.totalTokens;
           }
         }
@@ -269,11 +308,33 @@ export function createActionsRouter({
         }
       },
       () =>
-        graph.invoke(
-          new Command({
-            resume: { decision }
-          }),
-          config
+        withFailoverEventHandler(
+          (event) => {
+            const reasonText = String(event?.reason || event?.error || event?.code || "");
+            const failedProvider = event?.fromProvider || event?.failedProvider || event?.provider;
+            if (failedProvider && /429|rate|quota|exhausted|limit/i.test(reasonText)) {
+              recordProviderThrottle(failedProvider, event?.retryAfterSeconds || 60, "FAILOVER_429");
+            }
+            if (event && typeof event === "object") {
+              capturedFailovers.push({
+                fromProvider: failedProvider || null,
+                toProvider: event.toProvider || null,
+                ...(event.fromModel ? { fromModel: event.fromModel } : {}),
+                ...(event.toModel ? { toModel: event.toModel } : {}),
+                reason: event.reason || event.code || null,
+                timestamp: event.timestamp || new Date().toISOString()
+              });
+            }
+          },
+          () =>
+            withPreferredProvider(preferredProvider, () =>
+              graph.invoke(
+                new Command({
+                  resume: { decision }
+                }),
+                config
+              )
+            )
         )
     );
 
@@ -304,21 +365,11 @@ export function createActionsRouter({
     const databaseStatus =
       decision === "REJECT" ? "REJECTED" : "APPROVED";
 
-    await client.query(
-      `UPDATE pending_actions
-       SET status = $1, resolved_at = CURRENT_TIMESTAMP
-       WHERE id = $2`,
-      [databaseStatus, actionId]
-    );
-
     const persistedContent =
       decision === "REJECT"
         ? "Execution rejected by operator. Specialist agent remained dormant."
         : (result.output || "Approved action completed.");
 
-    const actionPayload = action?.action_payload && typeof action.action_payload === "object"
-      ? action.action_payload
-      : {};
     const supervisorState = action?.supervisor_state && typeof action.supervisor_state === "object"
       ? action.supervisor_state
       : {};
@@ -411,8 +462,20 @@ export function createActionsRouter({
       ...(ragSources.length > 0 ? { sources: ragSources } : {}),
       ...(modelSpan ? { modelSpan } : {}),
       ...(normalizedSpans.length > 0 ? { modelSpans: normalizedSpans } : {}),
+      ...(capturedFailovers.length > 0 ? { failovers: capturedFailovers } : {}),
       ...(decision === "REJECT" ? {} : { latencyMs: executionLatencyMs })
     };
+
+    // Phase 3: Short transaction to persist resolution & assistant/system message atomically.
+    client = await db.connect();
+    await client.query("BEGIN");
+
+    await client.query(
+      `UPDATE pending_actions
+       SET status = $1, resolved_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [databaseStatus, actionId]
+    );
 
     await client.query(
       `INSERT INTO session_messages (session_id, role, content, agent, metadata)
@@ -434,10 +497,11 @@ export function createActionsRouter({
     );
 
     await client.query("COMMIT");
+    releaseClient();
 
     if (reservedQuotaTokens > 0 && reservedQuotaModel && !quotaSettled) {
       quotaSettled = true;
-      if (sawUsageSpan) {
+      if (sawBillableSpan) {
         await reconcileUserQuota({
           userId,
           modelName: reservedQuotaModel,
@@ -447,6 +511,17 @@ export function createActionsRouter({
           (req.log || logger).error(
             { component: "actions/quota", err: reconcileErr },
             "Failed to reconcile approval quota"
+          )
+        );
+      } else {
+        await releaseUserQuota({
+          userId,
+          modelName: reservedQuotaModel,
+          tokens: reservedQuotaTokens
+        }).catch((releaseErr) =>
+          (req.log || logger).error(
+            { component: "actions/quota", err: releaseErr },
+            "Failed to release unused approval quota"
           )
         );
       }
@@ -472,6 +547,7 @@ export function createActionsRouter({
   } catch (error) {
     if (client) {
       await client.query("ROLLBACK").catch(() => {});
+      releaseClient();
     }
 
     if (reservedQuotaTokens > 0 && reservedQuotaModel && !quotaSettled) {
@@ -546,7 +622,8 @@ export function createActionsRouter({
       actionResolved
     });
   } finally {
-    client?.release();
+    inFlightActionIds.delete(actionId);
+    releaseClient();
   }
 });
 

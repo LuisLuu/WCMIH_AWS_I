@@ -362,7 +362,7 @@ function mockRoute(prompt, taskId, routingPreference = "balanced", documentNames
 export async function routeIntent(
   prompt,
   taskId,
-  { model, userId, signal, routingPreference, documentNames } = {}
+  { model, userId, signal, routingPreference, documentNames, history = [] } = {}
 ) {
   const effectiveSignal = signal ?? getActiveAbortSignal();
   effectiveSignal?.throwIfAborted();
@@ -396,10 +396,28 @@ export async function routeIntent(
     );
   }
 
+  const priorTurns = Array.isArray(history)
+    ? history
+        .filter(
+          (msg) =>
+            msg &&
+            (msg.role === "user" || msg.role === "assistant") &&
+            typeof msg.content === "string" &&
+            msg.content.trim()
+        )
+        .slice(-8)
+        .map((msg) =>
+          msg.role === "assistant"
+            ? new AIMessage(msg.content.slice(0, 1200))
+            : new HumanMessage(msg.content.slice(0, 1200))
+        )
+    : [];
+
   const messages = [
     new SystemMessage(
       buildSystemPrompt(effectiveRoutingPreference, effectiveDocumentNames)
     ),
+    ...priorTurns,
     new HumanMessage(prompt)
   ];
 

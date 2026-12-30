@@ -1,6 +1,6 @@
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
   executeModelWithFailover,
@@ -40,15 +40,33 @@ function normalizeSteps(steps) {
     .filter(Boolean);
 }
 
-export function buildArchitectMessages(prompt, steps = []) {
+export function buildArchitectMessages(prompt, steps = [], history = []) {
   const cleanedSteps = normalizeSteps(steps);
   const stepsBlock =
     cleanedSteps.length > 0
       ? `\n\nPlanned execution steps:\n${cleanedSteps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
       : '';
 
+  const priorTurns = Array.isArray(history)
+    ? history
+        .filter(
+          (msg) =>
+            msg &&
+            (msg.role === 'user' || msg.role === 'assistant') &&
+            typeof msg.content === 'string' &&
+            msg.content.trim()
+        )
+        .slice(-12)
+        .map((msg) =>
+          msg.role === 'assistant'
+            ? new AIMessage(msg.content)
+            : new HumanMessage(msg.content)
+        )
+    : [];
+
   return [
     new SystemMessage(SYSTEM_PROMPT),
+    ...priorTurns,
     new HumanMessage(`Architecture Task Analysis:\n\n${prompt}${stepsBlock}`)
   ];
 }
@@ -95,7 +113,7 @@ export async function invokeArchitectAgent(prompt, options = {}) {
   effectiveSignal?.throwIfAborted();
 
   const cleanedSteps = normalizeSteps(options.steps);
-  const messages = buildArchitectMessages(prompt, cleanedSteps);
+  const messages = buildArchitectMessages(prompt, cleanedSteps, options.history);
 
   const {
     content: answer,

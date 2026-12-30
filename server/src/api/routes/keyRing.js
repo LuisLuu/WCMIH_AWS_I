@@ -4,8 +4,10 @@ import verifyToken from "../middlewares/auth.js";
 import { createRateLimiter } from "../middlewares/rateLimit.js";
 import {
   KeyRingError,
+  computeEmbeddingKeyReadiness,
   computeKeyReadiness,
   deleteApiKey,
+  deleteProviderAndAliases,
   isValidUserId,
   listApiKeys,
   normalizeProvider,
@@ -109,7 +111,8 @@ export function createKeyRingRouter({
     saveApiKey,
     rotateApiKey,
     listApiKeys,
-    deleteApiKey
+    deleteApiKey,
+    deleteProviderAndAliases
   };
   const limitMutations =
     mutationRateLimiter ||
@@ -143,6 +146,25 @@ export function createKeyRingRouter({
       }
 
       return res.json(computeKeyReadiness(providers, env));
+    } catch (error) {
+      return handleError(error, res);
+    }
+  });
+
+  // GET /api/keys/embedding-status
+  router.get("/embedding-status", async (req, res) => {
+    try {
+      const userId = requireAuthenticatedUserId(req);
+      const providers = await svc.listApiKeys(userId);
+
+      if (providers === null) {
+        return res.status(404).json({
+          error: "User not found",
+          code: "USER_NOT_FOUND"
+        });
+      }
+
+      return res.json(computeEmbeddingKeyReadiness(providers, env));
     } catch (error) {
       return handleError(error, res);
     }
@@ -223,8 +245,13 @@ export function createKeyRingRouter({
     try {
       const userId = requireAuthenticatedUserId(req);
       const provider = normalizeProvider(req.params.provider);
+      const includeAliases =
+        String(req.query?.includeAliases || "").trim().toLowerCase() === "true";
 
-      const deleted = await svc.deleteApiKey(userId, provider);
+      const deleted =
+        includeAliases && typeof svc.deleteProviderAndAliases === "function"
+          ? await svc.deleteProviderAndAliases(userId, provider)
+          : await svc.deleteApiKey(userId, provider);
 
       if (!deleted) {
         return res.status(404).json({

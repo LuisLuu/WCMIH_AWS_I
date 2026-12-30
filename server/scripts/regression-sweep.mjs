@@ -41,6 +41,7 @@ const SUITES = [
   'tests/test-wcm105-logging-and-migrations.mjs',
   'tests/test-wcm109-onboarding-readiness.mjs',
   'tests/test-wcm110-localhost-compat.mjs',
+  'tests/test-backend-chat-hardening.mjs',
 ];
 
 function extractCounts(output) {

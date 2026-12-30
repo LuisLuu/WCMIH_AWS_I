@@ -4,14 +4,26 @@ import multer from 'multer';
 import { pool } from '../../config/db.js';
 import { ingestDocument } from '../../db/vector/ingestionPipeline.js';
 import { deleteOriginalFile } from '../../services/s3.js';
+import { logger } from '../../config/logger.js';
 import { mapIngestionError } from '../../services/userFacingErrors.js';
 import { DB_UNAVAILABLE_USER_MESSAGE, isDbUnavailableError } from './auth.js';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SOURCE_TYPE_REGEX = /^[A-Z0-9_-]{1,50}$/;
 
 const ALLOWED_MIME_BY_EXT = {
   '.pdf': ['application/pdf'],
   '.txt': ['text/plain'],
-  '.md': ['text/markdown', 'text/plain', 'text/x-markdown'],
+  '.md': ['text/markdown', 'text/plain', 'text/x-markdown', 'application/octet-stream', ''],
 };
+
+export function normalizeUploadMimeType(mimetype) {
+  return String(mimetype || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+}
 
 function validateFileBuffer(file) {
   const ext = path.extname(file.originalname || '').toLowerCase();
@@ -56,8 +68,9 @@ function createUploadMiddleware(maxUploadMb) {
     fileFilter: (req, file, cb) => {
       const ext = path.extname(file.originalname || '').toLowerCase();
       const allowedMimes = ALLOWED_MIME_BY_EXT[ext];
+      const normalizedMime = normalizeUploadMimeType(file.mimetype);
 
-      if (!allowedMimes || !allowedMimes.includes(file.mimetype)) {
+      if (!allowedMimes || !allowedMimes.includes(normalizedMime)) {
         return cb(
           new Error('INVALID_FILE_TYPE: Only valid .txt, .md, or .pdf files are supported.')
         );
@@ -130,8 +143,52 @@ export function createVaultRouter({
         return res.status(401).json({ error: 'Unauthorized: Missing user identity' });
       }
 
-      const sourceType = req.body?.source_type || 'LIVE_UPLOAD';
-      const sessionId = req.body?.session_id || null;
+      const rawSourceType =
+        req.body?.source_type !== undefined &&
+        req.body?.source_type !== null &&
+        String(req.body.source_type).trim() !== ''
+          ? String(req.body.source_type).trim().toUpperCase()
+          : 'LIVE_UPLOAD';
+      if (!SOURCE_TYPE_REGEX.test(rawSourceType)) {
+        return res.status(400).json({
+          error: 'Invalid source_type. Expected 1-50 alphanumeric, underscore, or hyphen characters.',
+          code: 'INVALID_SOURCE_TYPE',
+        });
+      }
+      const sourceType = rawSourceType;
+
+      const rawSessionId =
+        req.body?.session_id !== undefined &&
+        req.body?.session_id !== null &&
+        String(req.body.session_id).trim() !== ''
+          ? String(req.body.session_id).trim()
+          : null;
+      if (rawSessionId !== null) {
+        if (!UUID_REGEX.test(rawSessionId)) {
+          return res.status(400).json({
+            error: 'Invalid session_id format.',
+            code: 'INVALID_SESSION_ID',
+          });
+        }
+        const sessionCheck = await db.query(
+          `SELECT id FROM sessions WHERE id = $1 AND user_id = $2`,
+          [rawSessionId, userId]
+        );
+        if (sessionCheck.rows.length === 0) {
+          return res.status(404).json({
+            error: 'Session not found or unauthorized.',
+            code: 'SESSION_NOT_FOUND',
+          });
+        }
+      }
+      const sessionId = rawSessionId;
+
+      const ext = path.extname(req.file.originalname || '').toLowerCase();
+      const normalizedMime = normalizeUploadMimeType(req.file.mimetype);
+      const effectiveMimeType =
+        ext === '.md' && (!normalizedMime || normalizedMime === 'application/octet-stream')
+          ? 'text/markdown'
+          : normalizedMime || req.file.mimetype;
 
       const result = await ingest({
         buffer: req.file.buffer,
@@ -139,7 +196,7 @@ export function createVaultRouter({
         sourceType,
         userId,
         sessionId,
-        mimetype: req.file.mimetype,
+        mimetype: effectiveMimeType,
         metadata: {
           fileSize: req.file.size,
         },
@@ -250,6 +307,19 @@ export function createVaultRouter({
         }
 
         const target = targetRows[0];
+        if (!target.document_id) {
+          const allLegacyStorageRows = await db.query(
+            `SELECT DISTINCT storage_mode, storage_key
+             FROM document_memories
+             WHERE file_name = $1 AND source_type = $2
+               AND document_id IS NULL AND user_id = $3
+               AND storage_key IS NOT NULL;`,
+            [target.file_name, target.source_type, userId]
+          );
+          if (allLegacyStorageRows.rows.length > 0) {
+            targetRows = allLegacyStorageRows.rows;
+          }
+        }
         deleteSql = target.document_id
           ? `DELETE FROM document_memories
              WHERE document_id = $1 AND user_id = $2;`
@@ -272,18 +342,26 @@ export function createVaultRouter({
         deleteParams = [id, userId];
       }
 
+      // Delete DB metadata/chunks FIRST so a DB failure never leaves dangling rows pointing at deleted files.
+      deleteResult = await db.query(deleteSql, deleteParams);
+      if (deleteResult.rowCount === 0) {
+        return res.status(404).json({ error: 'Document not found or unauthorized' });
+      }
+
       const storedFiles = new Map(
         targetRows
           .filter((row) => row.storage_key && row.storage_mode)
           .map((row) => [row.storage_key, row.storage_mode])
       );
       for (const [storageKey, storageMode] of storedFiles) {
-        await deleteFile(storageKey, storageMode);
-      }
-
-      deleteResult = await db.query(deleteSql, deleteParams);
-      if (deleteResult.rowCount === 0) {
-        return res.status(404).json({ error: 'Document not found or unauthorized' });
+        try {
+          await deleteFile(storageKey, storageMode);
+        } catch (storageErr) {
+          (req.log || logger).warn(
+            { component: 'vault/delete', storageKey, storageMode, err: storageErr },
+            'Database chunks deleted, but original stored file cleanup failed'
+          );
+        }
       }
 
       return res.json({

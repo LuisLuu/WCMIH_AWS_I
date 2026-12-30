@@ -14,7 +14,7 @@
 
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
   executeModelWithFailover,
@@ -212,15 +212,38 @@ function normalizeSteps(steps) {
     .filter(Boolean);
 }
 
-export function buildRetrievalMessages(userQuery, contextString, steps = []) {
+export function buildRetrievalMessages(
+  userQuery,
+  contextString,
+  steps = [],
+  history = []
+) {
   const cleanedSteps = normalizeSteps(steps);
   const stepsBlock =
     cleanedSteps.length > 0
       ? `Planned execution steps:\n${cleanedSteps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}\n\n`
       : '';
 
+  const priorTurns = Array.isArray(history)
+    ? history
+        .filter(
+          (msg) =>
+            msg &&
+            (msg.role === 'user' || msg.role === 'assistant') &&
+            typeof msg.content === 'string' &&
+            msg.content.trim()
+        )
+        .slice(-12)
+        .map((msg) =>
+          msg.role === 'assistant'
+            ? new AIMessage(msg.content)
+            : new HumanMessage(msg.content)
+        )
+    : [];
+
   return [
     new SystemMessage(SYSTEM_PROMPT),
+    ...priorTurns,
     new HumanMessage(
       `Context from the Knowledge Vault:\n\n${contextString}\n\n` +
       stepsBlock +
@@ -243,9 +266,18 @@ export function buildRetrievalMessages(userQuery, contextString, steps = []) {
  *   - limit       {number, default=4} Max results to retrieve
  */
 const vectorVaultSearchTool = tool(
-  async ({ query, source_type, limit }) => {
-    const queryEmbedding = await embedQuery(query);
+  async ({ query, source_type, limit, user_id }, config) => {
+    const resolvedUserId =
+      user_id ||
+      config?.configurable?.userId ||
+      config?.metadata?.userId ||
+      null;
+    if (!resolvedUserId) {
+      throw new Error('Knowledge Vault search requires an authenticated user');
+    }
+    const queryEmbedding = await embedQuery(query, { userId: resolvedUserId });
     const rows = await searchKnowledgeVault(queryEmbedding, {
+      userId: resolvedUserId,
       limit,
       sourceType: source_type ?? null,
     });
@@ -269,6 +301,10 @@ const vectorVaultSearchTool = tool(
         .string()
         .optional()
         .describe('Optional source category filter (e.g. SAP_ARCHITECTURE, AWS_RUNBOOK)'),
+      user_id: z
+        .string()
+        .optional()
+        .describe('Authenticated user UUID for tenant-scoped search'),
       limit: z
         .number()
         .int()
@@ -305,6 +341,7 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     sessionId = null,
     limit = MAX_RETRIEVAL_CHUNKS,
     steps = [],
+    history = [],
     signal = null
   } = options;
   const effectiveSignal = signal ?? getActiveAbortSignal();
@@ -319,28 +356,24 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   effectiveSignal?.throwIfAborted();
 
   const fileName = extractFileNameReference(userQuery);
-  let rawChunks = await searchKnowledgeVault(queryEmbedding, {
+  const rawChunks = await searchKnowledgeVault(queryEmbedding, {
     limit: topK,
     userId,
     sourceType,
     fileName
   });
-  if (rawChunks.length === 0 && fileName) {
-    rawChunks = await searchKnowledgeVault(queryEmbedding, {
-      limit: topK,
-      userId,
-      sourceType
-    });
-  }
   effectiveSignal?.throwIfAborted();
 
   // ── Step 3: Build context string & structured source metadata ─────────────
   const ragSources = buildRagSources(rawChunks);
   const sources = ragSources.map((source) => source.filename);
-  const contextString = formatRetrievalContext(rawChunks);
+  const contextString =
+    rawChunks.length === 0 && fileName
+      ? `No document named "${fileName}" was found in the Knowledge Vault for this user.`
+      : formatRetrievalContext(rawChunks);
 
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
-  const messages = buildRetrievalMessages(userQuery, contextString, steps);
+  const messages = buildRetrievalMessages(userQuery, contextString, steps, history);
 
   const {
     content: answer,
