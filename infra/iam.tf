@@ -49,6 +49,31 @@ resource "aws_iam_role_policy" "vault_access" {
   policy = data.aws_iam_policy_document.vault_access.json
 }
 
+resource "aws_iam_role_policy_attachment" "ssm_managed_instance_core" {
+  role       = aws_iam_role.ec2.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+data "aws_iam_policy_document" "ssm_parameters" {
+  statement {
+    sid    = "ReadProductionSSMParameters"
+    effect = "Allow"
+    actions = [
+      "ssm:GetParametersByPath",
+      "ssm:GetParameter",
+    ]
+    resources = [
+      "arn:aws:ssm:${var.aws_region}:*:parameter/${var.ssm_parameter_prefix}/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "ssm_parameters" {
+  name   = "ProjectV-SSM-Parameters-LeastPrivilege"
+  role   = aws_iam_role.ec2.id
+  policy = data.aws_iam_policy_document.ssm_parameters.json
+}
+
 resource "aws_iam_instance_profile" "ec2" {
   name = "ProjectV-EC2-Instance-Profile"
   role = aws_iam_role.ec2.name

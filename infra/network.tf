@@ -11,7 +11,7 @@ data "aws_subnets" "default" {
 
 resource "aws_security_group" "ec2" {
   name        = "project-v-ec2-sg"
-  description = "Project V EC2 security group (HTTP/HTTPS public, SSH restricted to operator CIDR)"
+  description = "Project V EC2 security group (HTTP/HTTPS public, SSH closed by default unless ssh_allowed_cidr is set)"
   vpc_id      = data.aws_vpc.default.id
 
   tags = {
@@ -47,12 +47,14 @@ resource "aws_vpc_security_group_ingress_rule" "ec2_https_udp_ipv4" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "ec2_ssh" {
+  count = trimspace(var.ssh_allowed_cidr) != "" ? 1 : 0
+
   security_group_id = aws_security_group.ec2.id
   description       = "Allow SSH only from operator CIDR"
   from_port         = 22
   to_port           = 22
   ip_protocol       = "tcp"
-  cidr_ipv4         = var.ssh_allowed_cidr
+  cidr_ipv4         = trimspace(var.ssh_allowed_cidr)
 }
 
 resource "aws_vpc_security_group_egress_rule" "ec2_all_egress" {

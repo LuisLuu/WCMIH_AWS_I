@@ -11,12 +11,24 @@ variable "project_name" {
 }
 
 variable "ssh_allowed_cidr" {
-  description = "CIDR block allowed to SSH (port 22) into the EC2 instance (e.g. your public IP as x.x.x.x/32). Never 0.0.0.0/0."
+  description = "Optional CIDR block allowed to SSH (port 22) into the EC2 instance (e.g. x.x.x.x/32). Leave empty (default) to keep SSH closed and use AWS SSM Session Manager instead. Never 0.0.0.0/0."
   type        = string
+  default     = ""
 
   validation {
-    condition     = can(cidrhost(var.ssh_allowed_cidr, 0)) && trimspace(var.ssh_allowed_cidr) != "0.0.0.0/0"
-    error_message = "ssh_allowed_cidr must be a valid CIDR block and must not be 0.0.0.0/0."
+    condition     = trimspace(var.ssh_allowed_cidr) == "" || (can(cidrhost(var.ssh_allowed_cidr, 0)) && trimspace(var.ssh_allowed_cidr) != "0.0.0.0/0")
+    error_message = "ssh_allowed_cidr must be empty (SSH closed) or a valid CIDR block other than 0.0.0.0/0."
+  }
+}
+
+variable "ssm_parameter_prefix" {
+  description = "AWS SSM Parameter Store path prefix (without leading/trailing slashes) for production secrets."
+  type        = string
+  default     = "project-v/prod"
+
+  validation {
+    condition     = length(trimspace(var.ssm_parameter_prefix)) > 0 && !startswith(var.ssm_parameter_prefix, "/") && !endswith(var.ssm_parameter_prefix, "/")
+    error_message = "ssm_parameter_prefix must be non-empty and must not start or end with '/'."
   }
 }
 
