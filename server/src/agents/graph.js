@@ -154,6 +154,8 @@ export const GraphState = Annotation.Root({
   taskId: Annotation(),
   userId: Annotation(),
   prompt: Annotation(),
+  selectedDocumentIds: Annotation(),
+  selectedDocumentNames: Annotation(),
   mode: Annotation(),
   targetModel: Annotation(),
   specialist: Annotation(),
@@ -182,7 +184,13 @@ async function supervisorNode(state, router = routeIntent, config = {}) {
   const result = await router(
     state.prompt,
     state.taskId,
-    { userId: state.userId, signal, history: priorHistory }
+    {
+      userId: state.userId,
+      signal,
+      history: priorHistory,
+      selectedDocumentIds: state.selectedDocumentIds,
+      selectedDocumentNames: state.selectedDocumentNames
+    }
   );
 
   return {
@@ -344,6 +352,7 @@ async function retrievalSpecialistNode(state, config = {}, deps = {}) {
     targetModel: state.targetModel,
     steps: state.steps,
     history: priorHistory,
+    documentIds: state.selectedDocumentIds,
     signal
   });
   const output = result.answer || `RETRIEVAL_COMPLETED: ${state.prompt}`;
@@ -444,6 +453,7 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
           targetModel,
           steps: effectiveSteps,
           history: priorHistory,
+          documentIds: state.selectedDocumentIds,
           signal
         });
         subtaskOutput = res?.answer || `RETRIEVAL_COMPLETED: ${task}`;

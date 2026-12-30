@@ -342,7 +342,8 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     limit = MAX_RETRIEVAL_CHUNKS,
     steps = [],
     history = [],
-    signal = null
+    signal = null,
+    documentIds = []
   } = options;
   const effectiveSignal = signal ?? getActiveAbortSignal();
   effectiveSignal?.throwIfAborted();
@@ -355,22 +356,40 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   const queryEmbedding = await embedQuery(userQuery, { userId });
   effectiveSignal?.throwIfAborted();
 
-  const fileName = extractFileNameReference(userQuery);
-  const rawChunks = await searchKnowledgeVault(queryEmbedding, {
-    limit: topK,
-    userId,
-    sourceType,
-    fileName
-  });
+  const selectedDocIds = Array.isArray(documentIds)
+    ? documentIds.filter((id) => typeof id === 'string' && id.trim())
+    : [];
+  const hasSelectedDocs = selectedDocIds.length > 0;
+
+  let fileName = null;
+  let rawChunks;
+  if (hasSelectedDocs) {
+    rawChunks = await searchKnowledgeVault(queryEmbedding, {
+      limit: topK,
+      userId,
+      sourceType,
+      documentIds: selectedDocIds
+    });
+  } else {
+    fileName = extractFileNameReference(userQuery);
+    rawChunks = await searchKnowledgeVault(queryEmbedding, {
+      limit: topK,
+      userId,
+      sourceType,
+      fileName
+    });
+  }
   effectiveSignal?.throwIfAborted();
 
   // ── Step 3: Build context string & structured source metadata ─────────────
   const ragSources = buildRagSources(rawChunks);
   const sources = ragSources.map((source) => source.filename);
   const contextString =
-    rawChunks.length === 0 && fileName
-      ? `No document named "${fileName}" was found in the Knowledge Vault for this user.`
-      : formatRetrievalContext(rawChunks);
+    rawChunks.length === 0 && hasSelectedDocs
+      ? 'No relevant excerpts were found in the selected document(s) in the Knowledge Vault.'
+      : rawChunks.length === 0 && fileName
+        ? `No document named "${fileName}" was found in the Knowledge Vault for this user.`
+        : formatRetrievalContext(rawChunks);
 
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
   const messages = buildRetrievalMessages(userQuery, contextString, steps, history);

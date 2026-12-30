@@ -29,7 +29,8 @@ export function extractFileNameReference(queryText) {
     )?.[1] ?? null
   );
 }
-
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function buildKnowledgeVaultSearchQuery(queryEmbedding, options = {}) {
   if (
     !Array.isArray(queryEmbedding) ||
@@ -49,7 +50,20 @@ export function buildKnowledgeVaultSearchQuery(queryEmbedding, options = {}) {
     params.push(options.sourceType);
     filters.push(`source_type = $${params.length}`);
   }
-  if (options.fileName) {
+const validDocumentIds = Array.isArray(options.documentIds)
+    ? [...new Set(
+        options.documentIds.filter(
+          (id) => typeof id === 'string' && UUID_PATTERN.test(id)
+        )
+      )]
+    : [];
+
+  if (validDocumentIds.length > 0) {
+    params.push(validDocumentIds);
+    filters.push(
+      `(document_id = ANY($${params.length}::uuid[]) OR id = ANY($${params.length}::uuid[]))`
+    );
+  } else if (options.fileName) {
     params.push(options.fileName);
     filters.push(`LOWER(file_name) = LOWER($${params.length})`);
   }

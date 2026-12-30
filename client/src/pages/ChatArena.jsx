@@ -2,8 +2,10 @@
 import {
   AlertTriangle,
   ArrowDownCircle,
+  Check,
   CheckCircle2,
   Code2,
+  ExternalLink,
   FileText,
   GripVertical,
   KeyRound,
@@ -15,6 +17,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  X,
   XCircle,
 } from 'lucide-react';
 import { API_URL, apiRequest, streamChat } from '../services/api.js';
@@ -544,6 +547,63 @@ export default function ChatArena({
   const [retryPrompt, setRetryPrompt] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [approvalQuotaBlocked, setApprovalQuotaBlocked] = useState(null);
+  const [vaultDocuments, setVaultDocuments] = useState([]);
+  const [loadingVaultDocs, setLoadingVaultDocs] = useState(false);
+  const [vaultDocsError, setVaultDocsError] = useState('');
+  const [docPickerOpen, setDocPickerOpen] = useState(false);
+  const [selectedDocs, setSelectedDocs] = useState([]);
+
+  const docPickerRef = useRef(null);
+
+  async function loadVaultDocuments() {
+    setLoadingVaultDocs(true);
+    setVaultDocsError('');
+    try {
+      const data = await apiRequest('/api/vault/documents');
+      const docs = Array.isArray(data?.documents) ? data.documents : [];
+      setVaultDocuments(docs);
+      setSelectedDocs((prev) =>
+        prev.filter((sel) => docs.some((doc) => doc.id === sel.id))
+      );
+    } catch (err) {
+      setVaultDocsError(err.message || 'Could not load documents.');
+    } finally {
+      setLoadingVaultDocs(false);
+    }
+  }
+
+  function toggleSelectDoc(doc) {
+    setSelectedDocs((prev) =>
+      prev.some((item) => item.id === doc.id)
+        ? prev.filter((item) => item.id !== doc.id)
+        : [...prev, doc]
+    );
+  }
+
+  useEffect(() => {
+    loadVaultDocuments();
+  }, []);
+
+  useEffect(() => {
+    if (!docPickerOpen) return undefined;
+    loadVaultDocuments();
+
+    function handlePointerDown(event) {
+      if (docPickerRef.current && !docPickerRef.current.contains(event.target)) {
+        setDocPickerOpen(false);
+      }
+    }
+    function handleEsc(event) {
+      if (event.key === 'Escape') setDocPickerOpen(false);
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [docPickerOpen]);
 
   const activeRef = useRef(null);
   const hydratedSessionRef = useRef(null);
@@ -718,6 +778,12 @@ export default function ChatArena({
   async function startStream(overridePrompt) {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || activeRef.current || pendingApproval || needsApiKey) return;
+    setDocPickerOpen(false);
+    const activeSelectedDocs = selectedDocs.map((d) => ({
+      id: d.id,
+      fileName: d.file_name,
+    }));
+    const activeDocumentIds = activeSelectedDocs.map((d) => d.id);
 
     lastPromptRef.current = text;
     const turnId = `turn-${Date.now()}`;
@@ -772,6 +838,9 @@ export default function ChatArena({
       id: `local-user-${Date.now()}`,
       role: 'user',
       content: text,
+      ...(activeSelectedDocs.length > 0
+        ? { metadata: { selectedDocuments: activeSelectedDocs } }
+        : {}),
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimisticUserMsg]);
@@ -791,6 +860,7 @@ export default function ChatArena({
         preferredProvider:
           routingMode === 'manual' ? preferredProvider : undefined,
         routingPreference,
+        documentIds: activeDocumentIds,
         signal: task.controller.signal,
       });
 
@@ -1564,8 +1634,43 @@ export default function ChatArena({
         </div>
       )}
 
+      {selectedDocs.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
+          {selectedDocs.map((doc) => (
+            <span
+              key={doc.id}
+              className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-[#CFC7EE] bg-[#F3F1FC] py-1 pl-2.5 pr-1.5 text-[11px] font-semibold text-[#4C479E]"
+              title={doc.file_name}
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="truncate">{doc.file_name}</span>
+              <button
+                type="button"
+                disabled={busy || Boolean(pendingApproval) || needsApiKey}
+                onClick={() => toggleSelectDoc(doc)}
+                aria-label={`Remove ${doc.file_name}`}
+                className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#6B65B8] hover:bg-[#E2DCF8] hover:text-[#2B2E45] disabled:opacity-50"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+          {selectedDocs.length > 1 && (
+            <button
+              type="button"
+              disabled={busy || Boolean(pendingApproval) || needsApiKey}
+              onClick={() => setSelectedDocs([])}
+              className="cursor-pointer px-1.5 py-0.5 text-[11px] font-medium text-[#7C809C] hover:text-[#2B2E45] disabled:opacity-50"
+            >
+              Clear all
+            </button>
+          )}
+        </div>
+      )}
+
       <div
-        className={`flex w-full min-w-0 items-end gap-2 rounded-full border bg-white px-2.5 py-2 shadow-xs transition-colors sm:px-3 ${
+        ref={docPickerRef}
+        className={`relative flex w-full min-w-0 items-end gap-2 rounded-full border bg-white px-2.5 py-2 shadow-xs transition-colors sm:px-3 ${
           needsApiKey
             ? 'border-[#E6E2F2] bg-[#FAF9FD]'
             : pendingApproval
@@ -1573,14 +1678,169 @@ export default function ChatArena({
               : 'border-[#DCD7EE] focus-within:border-[#7B74D6]'
         }`}
       >
+        {docPickerOpen && (
+          <div
+            role="dialog"
+            aria-label="Select documents to analyze"
+            className="absolute bottom-full left-0 z-30 mb-2 w-[min(340px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-[#DFDAEE] bg-white shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#EFEBF7] bg-[#FAF9FD] px-3.5 py-2.5">
+              <div>
+                <div className="text-xs font-bold text-[#2B2E45]">
+                  Analyze Specific Document
+                </div>
+                <div className="text-[10px] text-[#7D829C]">
+                  {selectedDocs.length > 0
+                    ? `${selectedDocs.length} selected`
+                    : 'Default: search all documents'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={loadVaultDocuments}
+                  disabled={loadingVaultDocs}
+                  title="Refresh document list"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#6E728E] hover:bg-[#EFEBFB] hover:text-[#2B2E45] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingVaultDocs ? 'animate-spin' : ''}`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocPickerOpen(false);
+                    onOpenLibrary?.();
+                  }}
+                  title="Go to Documents page to upload"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#E5E1F3] bg-white px-2 py-1 text-[10px] font-semibold text-[#4C479E] hover:bg-[#F3F1FC]"
+                >
+                  <span>Upload</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-60 overflow-y-auto p-2">
+              {vaultDocsError && (
+                <div className="mb-1.5 rounded-lg bg-[#FFF5F5] px-2.5 py-2 text-[11px] text-[#B84752]">
+                  {vaultDocsError}
+                </div>
+              )}
+
+              {loadingVaultDocs && vaultDocuments.length === 0 ? (
+                <div className="px-3 py-4 text-center text-xs text-[#8387A1]">
+                  Loading documents...
+                </div>
+              ) : vaultDocuments.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#E4E0F2] bg-[#FAF9FD] px-3 py-4 text-center">
+                  <p className="text-xs text-[#6E728E]">
+                    No documents uploaded yet.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocPickerOpen(false);
+                      onOpenLibrary?.();
+                    }}
+                    className="mt-2 cursor-pointer rounded-full bg-[#3A3E59] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#4B5072]"
+                  >
+                    Open Documents
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDocs([]);
+                      setDocPickerOpen(false);
+                    }}
+                    className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
+                      selectedDocs.length === 0
+                        ? 'bg-[#F0EDFB] font-semibold text-[#3C3785]'
+                        : 'text-[#5C607B] hover:bg-[#F7F5FC]'
+                    }`}
+                  >
+                    <span>All Documents (Auto)</span>
+                    {selectedDocs.length === 0 && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#5A5FA8]" />
+                    )}
+                  </button>
+
+                  <div className="my-1 border-t border-[#F0ECF8]" />
+
+                  {vaultDocuments.map((doc) => {
+                    const isSelected = selectedDocs.some((s) => s.id === doc.id);
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => toggleSelectDoc(doc)}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-[#F0EDFB] text-[#2B2E45]'
+                            : 'text-[#454965] hover:bg-[#F7F5FC]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <FileText
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isSelected ? 'text-[#5A5FA8]' : 'text-[#8E92AB]'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold">
+                              {doc.file_name}
+                            </div>
+                            <div className="text-[10px] text-[#8A8EA8]">
+                              {doc.chunk_count || 1}{' '}
+                              {(doc.chunk_count || 1) === 1 ? 'section' : 'sections'}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            isSelected
+                              ? 'border-[#5A5FA8] bg-[#5A5FA8] text-white'
+                              : 'border-[#CFCBE0] bg-white'
+                          }`}
+                        >
+                          {isSelected && <Check className="h-3 w-3" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <button
           type="button"
-          onClick={onOpenLibrary}
-          title="Open Your Documents"
-          aria-label="Open Your Documents"
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#5C607B] transition-colors hover:bg-[#F3F1FC] hover:text-[#2B2E45]"
+          disabled={busy || Boolean(pendingApproval) || needsApiKey}
+          onClick={() => setDocPickerOpen((prev) => !prev)}
+          title={
+            selectedDocs.length > 0
+              ? `Analyzing ${selectedDocs.length} selected document(s)`
+              : 'Choose document(s) to analyze'
+          }
+          aria-label="Choose document(s) to analyze"
+          aria-expanded={docPickerOpen}
+          className={`relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            selectedDocs.length > 0 || docPickerOpen
+              ? 'bg-[#ECE8FA] text-[#4C479E]'
+              : 'text-[#5C607B] hover:bg-[#F3F1FC] hover:text-[#2B2E45]'
+          }`}
         >
           <FileText className="h-4 w-4" />
+          {selectedDocs.length > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#5A5FA8] px-1 text-[9px] font-bold text-white ring-2 ring-white">
+              {selectedDocs.length}
+            </span>
+          )}
         </button>
 
         <textarea
@@ -1594,7 +1854,11 @@ export default function ChatArena({
               ? 'Add an API key in API Keys to start chatting...'
               : pendingApproval
                 ? 'Choose an option on the approval card above to continue...'
-                : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
+                : selectedDocs.length === 1
+                  ? `Ask about ${selectedDocs[0].file_name}...`
+                  : selectedDocs.length > 1
+                    ? `Ask about ${selectedDocs.length} selected documents...`
+                    : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
           }
           className="max-h-28 min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
         />
@@ -1782,9 +2046,25 @@ export default function ChatArena({
                   }
 
                   if (isUser) {
+                    const attachedDocs = Array.isArray(msg.metadata?.selectedDocuments)
+                      ? msg.metadata.selectedDocuments
+                      : [];
                     return (
                       <div key={msg.id} className="flex justify-end">
                         <div className="max-w-[92%] min-w-0 rounded-2xl rounded-br-md bg-[#3A3E59] px-4 py-3 text-sm leading-relaxed text-white shadow-xs sm:max-w-[88%]">
+                          {attachedDocs.length > 0 && (
+                            <div className="mb-2 flex flex-wrap gap-1.5">
+                              {attachedDocs.map((doc) => (
+                                <span
+                                  key={doc.id || doc.fileName}
+                                  className="inline-flex max-w-full items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-medium text-[#EEF0FA]"
+                                >
+                                  <FileText className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">{doc.fileName}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           <div className="whitespace-pre-wrap break-words">{msg.content}</div>
                         </div>
                       </div>

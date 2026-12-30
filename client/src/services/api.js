@@ -16,6 +16,7 @@ export function streamChat({
   sessionId,
   preferredProvider,
   routingPreference,
+  documentIds,
   signal,
 }) {
   return fetch(`${API_URL}/api/chat/stream`, {
@@ -28,6 +29,9 @@ export function streamChat({
       ...(preferredProvider ? { preferredProvider } : {}),
       ...(routingPreference && routingPreference !== "balanced"
         ? { routingPreference }
+        : {}),
+        ...(Array.isArray(documentIds) && documentIds.length > 0
+        ? { documentIds }
         : {}),
     }),
     signal,

@@ -66,7 +66,62 @@ export async function loadUserDocumentNames(
     return [];
   }
 }
+const MAX_SELECTED_DOCUMENTS = 10;
 
+async function resolveSelectedUserDocuments(userId, rawDocumentIds, { db = pool } = {}) {
+  if (rawDocumentIds === undefined || rawDocumentIds === null) {
+    return { ids: [], names: [], documents: [] };
+  }
+
+  if (
+    !Array.isArray(rawDocumentIds) ||
+    rawDocumentIds.length > MAX_SELECTED_DOCUMENTS ||
+    rawDocumentIds.some((id) => typeof id !== "string" || !UUID_REGEX.test(id))
+  ) {
+    const err = new Error("INVALID_DOCUMENT_IDS");
+    err.status = 400;
+    err.code = "INVALID_DOCUMENT_IDS";
+    throw err;
+  }
+
+  const uniqueIds = [...new Set(rawDocumentIds)];
+  if (uniqueIds.length === 0) {
+    return { ids: [], names: [], documents: [] };
+  }
+
+  const { rows } = await db.query(
+    `SELECT
+       COALESCE(
+         document_id,
+         (ARRAY_AGG(id ORDER BY created_at ASC))[1]
+       ) AS id,
+       file_name
+     FROM document_memories
+     WHERE user_id = $1
+       AND (document_id = ANY($2::uuid[]) OR id = ANY($2::uuid[]))
+     GROUP BY file_name, document_id
+     ORDER BY MAX(created_at) DESC`,
+    [userId, uniqueIds]
+  );
+
+  if (rows.length === 0) {
+    const err = new Error("Selected document(s) were not found in your Documents vault.");
+    err.status = 404;
+    err.code = "DOCUMENT_NOT_FOUND";
+    throw err;
+  }
+
+  const documents = rows.map((row) => ({
+    id: row.id,
+    fileName: row.file_name
+  }));
+
+  return {
+    ids: documents.map((d) => d.id),
+    names: documents.map((d) => d.fileName).filter(Boolean),
+    documents
+  };
+}
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
 // Synchronous reservation set preventing TOCTOU concurrent stream setup on the same sessionId.
@@ -309,6 +364,16 @@ export function createStreamRouter({
     }
   };
 
+  let selectedDocs = { ids: [], names: [], documents: [] };
+  try {
+    selectedDocs = await resolveSelectedUserDocuments(userId, req.body?.documentIds);
+  } catch (err) {
+    releasePendingSessionLock();
+    return res.status(err.status || 400).json({
+      error: err.code || "INVALID_DOCUMENT_IDS",
+      message: err.message
+    });
+  }
   const useMock = process.env.WCM39_MOCK_GRAPH === "true";
 
   // WCM-69: Tier-aware quota gating.
@@ -373,10 +438,13 @@ export function createStreamRouter({
       requestedSessionId,
       prompt
     });
-    await saveSessionMessage({
+   await saveSessionMessage({
       sessionId,
       role: "user",
-      content: prompt.trim()
+      content: prompt.trim(),
+      metadata: selectedDocs.documents.length > 0
+        ? { selectedDocuments: selectedDocs.documents }
+        : {}
     });
   } catch (err) {
     releasePendingSessionLock();
@@ -537,7 +605,10 @@ export function createStreamRouter({
             return { status: "cancelled" };
           }
 
-          const userDocumentNames = await loadUserDocumentNames(userId);
+          const userDocumentNames =
+  selectedDocs.names.length > 0
+    ? selectedDocs.names
+    : await loadUserDocumentNames(userId);
           if (controller.signal.aborted) {
             return { status: "cancelled" };
           }
@@ -577,6 +648,8 @@ export function createStreamRouter({
                       prompt,
                       userId,
                       threadId: sessionId,
+                      selectedDocumentIds: selectedDocs.ids,
+                      selectedDocumentNames: selectedDocs.names,
                       signal: controller.signal,
                       send,
                       onApprovalRequired: (details) =>
