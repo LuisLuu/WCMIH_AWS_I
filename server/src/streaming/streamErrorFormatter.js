@@ -1,4 +1,11 @@
 
+import {
+  CORRUPT_API_KEY_MESSAGE,
+  MISSING_API_KEY_MESSAGE,
+  isCorruptApiKeyError,
+  isMissingApiKeyError
+} from "../services/userFacingErrors.js";
+
 /**
  * WCM-40: Convert provider failures into safe SSE payloads.
  * Never expose API keys, raw provider responses or stack traces.
@@ -37,6 +44,12 @@ function findRateLimit(error) {
   return null;
 }
 
+const PROVIDER_UNAVAILABLE_CODE_RE =
+  /^(?:PROVIDER_UNAVAILABLE|SERVICE_UNAVAILABLE|UNAVAILABLE|OVERLOADED)$/;
+
+const PROVIDER_UNAVAILABLE_MESSAGE_RE =
+  /\b503\b|service unavailable|provider_unavailable|high demand|overloaded|temporarily unavailable/i;
+
 function findProviderError(error) {
   const visited = new Set();
   let current = error;
@@ -53,8 +66,20 @@ function findProviderError(error) {
       return { status, code: current.code };
     }
 
+    const upperCode = String(current.code ?? "").trim().toUpperCase();
+    if (upperCode && PROVIDER_UNAVAILABLE_CODE_RE.test(upperCode)) {
+      return { status: 503, code: upperCode };
+    }
+
     if (current.message === "NO_AI_PROVIDER_CONFIGURED") {
       return { code: "NO_AI_PROVIDER_CONFIGURED" };
+    }
+
+    if (
+      typeof current.message === "string" &&
+      PROVIDER_UNAVAILABLE_MESSAGE_RE.test(current.message)
+    ) {
+      return { status: 503, code: "PROVIDER_UNAVAILABLE" };
     }
 
     current = current.cause;
@@ -106,15 +131,125 @@ export function getStreamErrorDiagnostics(error) {
   return diagnostics;
 }
 
+export function formatFailoverEvent(
+  error,
+  fromProvider,
+  toProvider,
+  { fromModel = null, toModel = null } = {}
+) {
+  const rateLimit = findRateLimit(error);
+  const providerError = findProviderError(error);
+  const status = rateLimit
+    ? 429
+    : providerError?.status;
+
+  return {
+    fromProvider,
+    toProvider,
+    ...(fromModel ? { fromModel } : {}),
+    ...(toModel ? { toModel } : {}),
+    reason: status === 429 ? "rate_limit" : "provider_unavailable",
+    status: Number.isInteger(status) ? status : null,
+    retrying: true
+  };
+}
+
+const TRANSIENT_STREAM_CODE_RE =
+  /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ECONNABORTED|EPIPE|ERR_STREAM_PREMATURE_CLOSE|UND_ERR_SOCKET|UND_ERR_BODY_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT/;
+
+const TRANSIENT_STREAM_MESSAGE_RE =
+  /failed to parse stream|error reading from the stream|error parsing json response|unexpected end of (?:json|stream)|premature close|socket hang up|other side closed/i;
+
 export function isAbortError(error, signal) {
-  return Boolean(
-    signal?.aborted ||
-    error?.name === "AbortError" ||
-    error?.code === "ABORT_ERR"
-  );
+  if (signal?.aborted) {
+    return true;
+  }
+
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const name = String(current.name ?? "");
+    const ctorName = String(current.constructor?.name ?? "");
+    const code = String(current.code ?? "").toUpperCase();
+    const message = String(current.message ?? "");
+
+    if (
+      name === "AbortError" ||
+      name === "ModelAbortError" ||
+      name === "APIUserAbortError" ||
+      name === "GoogleGenerativeAIAbortError" ||
+      ctorName === "AbortError" ||
+      ctorName === "ModelAbortError" ||
+      ctorName === "APIUserAbortError" ||
+      ctorName === "GoogleGenerativeAIAbortError" ||
+      code === "ABORT_ERR" ||
+      /\[GoogleGenerativeAI Error\]:\s*Request aborted/i.test(message) ||
+      /\brequest was aborted\b/i.test(message)
+    ) {
+      return true;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
+}
+
+export function isTransientStreamError(error) {
+  if (!error || typeof error !== "object" || isAbortError(error)) {
+    return false;
+  }
+
+  const visited = new Set();
+  let current = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object" || visited.has(current)) break;
+    visited.add(current);
+
+    const code = String(current.code ?? "").toUpperCase();
+    const message = String(current.message ?? "");
+
+    if (
+      TRANSIENT_STREAM_CODE_RE.test(code) ||
+      TRANSIENT_STREAM_MESSAGE_RE.test(message)
+    ) {
+      return true;
+    }
+
+    current = current.cause;
+  }
+
+  return false;
 }
 
 export function formatStreamError(error) {
+  if (isCorruptApiKeyError(error)) {
+    return {
+      code: "KEY_DECRYPTION_FAILED",
+      status: 400,
+      message: CORRUPT_API_KEY_MESSAGE,
+      retryable: false
+    };
+  }
+
+  if (isMissingApiKeyError(error)) {
+    const code =
+      error?.message === "NO_AI_PROVIDER_CONFIGURED" && !error?.code
+        ? "NO_AI_PROVIDER_CONFIGURED"
+        : "NO_API_KEY_CONFIGURED";
+    return {
+      code,
+      status: 400,
+      message: MISSING_API_KEY_MESSAGE,
+      retryable: false
+    };
+  }
+
   const rateLimit = findRateLimit(error);
 
   if (rateLimit) {
@@ -127,11 +262,14 @@ export function formatStreamError(error) {
   }
 
   const providerError = findProviderError(error);
-  if (providerError?.code === "NO_AI_PROVIDER_CONFIGURED") {
+  if (
+    providerError?.code === "NO_AI_PROVIDER_CONFIGURED" ||
+    providerError?.code === "NO_API_KEY_CONFIGURED"
+  ) {
     return {
       code: providerError.code,
-      status: 503,
-      message: "No AI provider key is configured. Add a Gemini, Groq or OpenRouter key.",
+      status: 400,
+      message: MISSING_API_KEY_MESSAGE,
       retryable: false
     };
   }
@@ -154,8 +292,20 @@ export function formatStreamError(error) {
   if (providerError?.status >= 500) {
     return {
       code: "PROVIDER_UNAVAILABLE",
+      status: providerError.status === 503 ? 503 : 502,
+      message:
+        providerError.status === 503
+          ? "Our AI providers are very busy right now. Please try again in a moment."
+          : "The AI provider is temporarily unavailable. Please try again.",
+      retryable: true
+    };
+  }
+
+  if (isTransientStreamError(error)) {
+    return {
+      code: "PROVIDER_UNAVAILABLE",
       status: 502,
-      message: "The AI provider is temporarily unavailable. Please try again.",
+      message: "The AI provider stream was interrupted. Please try again.",
       retryable: true
     };
   }

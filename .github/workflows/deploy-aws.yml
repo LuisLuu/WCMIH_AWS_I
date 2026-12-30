@@ -1,0 +1,151 @@
+name: Deploy to AWS (Zero-SSH SSM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "GHCR image tag to deploy (e.g. v1.0.0 or latest)"
+        required: false
+        default: "latest"
+        type: string
+  workflow_run:
+    workflows: ["Release Container Images to GHCR"]
+    types:
+      - completed
+
+concurrency:
+  group: deploy-aws-prod
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy via AWS SSM Run Command
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' && vars.AWS_DEPLOY_ENABLED == 'true')
+      }}
+
+    steps:
+      - name: Resolve target image tag
+        id: tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          WORKFLOW_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            IMAGE_TAG="${INPUT_IMAGE_TAG:-latest}"
+          elif [[ "$WORKFLOW_HEAD_BRANCH" =~ ^v[0-9] ]]; then
+            IMAGE_TAG="$WORKFLOW_HEAD_BRANCH"
+          else
+            IMAGE_TAG="latest"
+          fi
+
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid image tag format: $IMAGE_TAG"
+            exit 1
+          fi
+
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved deploy image_tag=$IMAGE_TAG"
+
+      - name: Validate AWS deploy role secret
+        shell: bash
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -z "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "::error::Repository secret AWS_DEPLOY_ROLE_ARN is not configured."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+
+      - name: Trigger /opt/project-v/sync-and-up.sh via SSM Run Command
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          INSTANCE_IDS=$(aws ec2 describe-instances \
+            --filters "Name=tag:Project,Values=project-v" "Name=instance-state-name,Values=running" \
+            --query "Reservations[].Instances[].InstanceId" \
+            --output text)
+
+          if [ -z "$INSTANCE_IDS" ] || [ "$INSTANCE_IDS" = "None" ]; then
+            echo "::error::No running EC2 instances found with tag Project=project-v."
+            exit 1
+          fi
+
+          echo "Found target EC2 instance(s): $INSTANCE_IDS"
+
+          PARAMS=$(jq -nc --arg cmd "/opt/project-v/sync-and-up.sh $IMAGE_TAG" '{commands: [$cmd]}')
+
+          COMMAND_ID=$(aws ssm send-command \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy Project V ($IMAGE_TAG) via GitHub Actions" \
+            --targets "Key=tag:Project,Values=project-v" \
+            --parameters "$PARAMS" \
+            --timeout-seconds 600 \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "Dispatched SSM CommandId: $COMMAND_ID"
+
+          OVERALL_STATUS=0
+          for INSTANCE_ID in $INSTANCE_IDS; do
+            echo "Waiting for SSM invocation $COMMAND_ID on $INSTANCE_ID..."
+            for _ in 1 2 3 4 5; do
+              if aws ssm get-command-invocation \
+                --command-id "$COMMAND_ID" \
+                --instance-id "$INSTANCE_ID" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 3
+            done
+
+            set +e
+            aws ssm wait command-executed \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID"
+            WAIT_RC=$?
+            set -e
+
+            INVOCATION=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --output json)
+
+            STATUS=$(printf '%s' "$INVOCATION" | jq -r '.Status')
+            RESP_CODE=$(printf '%s' "$INVOCATION" | jq -r '.ResponseCode')
+            echo "=== Instance $INSTANCE_ID: Status=$STATUS (exit $RESP_CODE) ==="
+            echo "--- stdout ---"
+            printf '%s\n' "$(printf '%s' "$INVOCATION" | jq -r '.StandardOutputContent')"
+
+            STDERR=$(printf '%s' "$INVOCATION" | jq -r '.StandardErrorContent')
+            if [ -n "$STDERR" ]; then
+              echo "--- stderr ---"
+              printf '%s\n' "$STDERR"
+            fi
+
+            if [ "$WAIT_RC" -ne 0 ] || [ "$STATUS" != "Success" ]; then
+              echo "::error::Deployment failed on $INSTANCE_ID (Status=$STATUS, exit=$RESP_CODE)."
+              OVERALL_STATUS=1
+            fi
+          done
+
+          exit "$OVERALL_STATUS"

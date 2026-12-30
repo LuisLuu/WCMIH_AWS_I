@@ -1,0 +1,68 @@
+services:
+  migrate:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: project_v_migrate_prod
+    restart: "no"
+    env_file:
+      - path: .env.prod
+        required: false
+    environment:
+      NODE_ENV: production
+      DATABASE_SSL_CA: ${DATABASE_SSL_CA:-/etc/ssl/certs/rds-global-bundle.pem}
+    command: ["npm", "run", "db:migrate"]
+
+  api:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: project_v_api_prod
+    restart: unless-stopped
+    env_file:
+      - path: .env.prod
+        required: false
+    environment:
+      NODE_ENV: production
+      DATABASE_SSL_CA: ${DATABASE_SSL_CA:-/etc/ssl/certs/rds-global-bundle.pem}
+    # AWS RDS global CA bundle is pre-bundled at /etc/ssl/certs/rds-global-bundle.pem in the api image (WCM-104)
+    command: ["node", "index.js"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: client/Dockerfile.prod
+    container_name: project_v_web_prod
+    restart: unless-stopped
+    env_file:
+      - path: .env.prod
+        required: false
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,129 @@
+name: CI Smoke Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Server Smoke Tests & Client Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: project_v
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d project_v"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      NODE_ENV: test
+      PORT: "3001"
+      CLIENT_URL: http://localhost:5174
+      API_URL: http://127.0.0.1:3001
+      DATABASE_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/project_v
+      JWT_SECRET: ci-synthetic-jwt-secret-key-0123456789abcdef
+      LOCAL_KMS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      STORAGE_MODE: local
+      LOCAL_STORAGE_DIR: ./storage
+      MOCK_AGENTS: "true"
+      DISABLE_RATE_LIMIT: "false"
+      GEMINI_API_KEY: ""
+      GOOGLE_API_KEY: ""
+      GROQ_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install server and client dependencies
+        run: |
+          npm --prefix server ci
+          npm --prefix client ci
+
+      - name: Run database migrations and seed
+        run: |
+          npm --prefix server run db:migrate
+          npm --prefix server run db:seed
+
+      - name: Run deterministic server test suite
+        run: npm --prefix server test
+
+      - name: Run live HTTP Auth and HITL Approval smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          LOG_FILE="/tmp/ci-server.log"
+          SERVER_PID=""
+
+          cleanup() {
+            local exit_code=$?
+            if [ -n "${SERVER_PID}" ] && kill -0 "${SERVER_PID}" 2>/dev/null; then
+              kill "${SERVER_PID}" 2>/dev/null || true
+              wait "${SERVER_PID}" 2>/dev/null || true
+            fi
+            if [ "${exit_code}" -ne 0 ] && [ -f "${LOG_FILE}" ]; then
+              echo "--- Backend server logs ---"
+              cat "${LOG_FILE}"
+            fi
+            exit "${exit_code}"
+          }
+          trap cleanup EXIT
+
+          (cd server && exec env MOCK_AGENTS=true node index.js) > "${LOG_FILE}" 2>&1 &
+          SERVER_PID=$!
+
+          echo "Waiting for backend /api/health (PID ${SERVER_PID})..."
+          READY=false
+          for _ in $(seq 1 30); do
+            if ! kill -0 "${SERVER_PID}" 2>/dev/null; then
+              echo "Backend process exited prematurely."
+              exit 1
+            fi
+            if curl -fsS "http://127.0.0.1:${PORT}/api/health" > /dev/null; then
+              READY=true
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "${READY}" != "true" ]; then
+            echo "Timed out waiting for http://127.0.0.1:${PORT}/api/health"
+            exit 1
+          fi
+
+          echo "Backend healthy. Running Auth and HITL Approval HTTP smoke tests..."
+          npm --prefix server run test:wcm43
+          npm --prefix server run test:wcm35:http
+
+      - name: Verify client production build
+        run: npm --prefix client run build

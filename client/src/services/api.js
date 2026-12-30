@@ -1,5 +1,38 @@
-export const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:3001";
+export function resolveApiUrl(env = import.meta.env) {
+  const configured =
+    typeof env?.VITE_API_URL === "string"
+      ? env.VITE_API_URL.trim().replace(/\/+$/, "")
+      : "";
+  if (configured) {
+    return configured;
+  }
+  return env?.PROD ? "" : "http://localhost:3001";
+}
+
+export const API_URL = resolveApiUrl();
+
+export function streamChat({
+  prompt,
+  sessionId,
+  preferredProvider,
+  routingPreference,
+  signal,
+}) {
+  return fetch(`${API_URL}/api/chat/stream`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt,
+      ...(sessionId ? { sessionId } : {}),
+      ...(preferredProvider ? { preferredProvider } : {}),
+      ...(routingPreference && routingPreference !== "balanced"
+        ? { routingPreference }
+        : {}),
+    }),
+    signal,
+  });
+}
 
 export async function apiRequest(path, options = {}) {
   const { body, headers = {}, ...rest } = options;

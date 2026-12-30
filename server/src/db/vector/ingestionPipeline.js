@@ -1,8 +1,120 @@
 import { pool } from '../../config/db.js';
 import { embedDocuments } from '../../config/embeddings.js';
+import { logger, redactSensitiveText } from '../../config/logger.js';
 import { createRequire } from 'module';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import {
+  deleteOriginalFile,
+  getStorageMode,
+  uploadOriginalFile
+} from '../../services/s3.js';
+import {
+  DocumentIngestionError,
+  isCorruptApiKeyError,
+  isMissingApiKeyError
+} from '../../services/userFacingErrors.js';
 
 const require = createRequire(import.meta.url);
+
+const STORAGE_FS_ERROR_CODES = new Set([
+  'EACCES',
+  'EPERM',
+  'EROFS',
+  'ENOENT',
+  'ENOTDIR',
+  'EEXIST',
+  'ENOSPC'
+]);
+
+const STORAGE_CONFIG_MESSAGE_RE =
+  /STORAGE_MODE must be|S3_BUCKET is required|AWS_REGION is required|INVALID_VAULT_STORAGE_KEY/i;
+
+function classifyStorageError(err) {
+  if (err instanceof DocumentIngestionError) {
+    throw err;
+  }
+  const code = String(err?.code ?? '').trim().toUpperCase();
+  const message = String(err?.message ?? '');
+  if (STORAGE_FS_ERROR_CODES.has(code) || STORAGE_CONFIG_MESSAGE_RE.test(message)) {
+    throw new DocumentIngestionError(
+      'STORAGE_NOT_CONFIGURED',
+      503,
+      'Document storage is unavailable or misconfigured. Please check storage settings and try again.',
+      { cause: err }
+    );
+  }
+  throw err;
+}
+
+const ingestionLogger = logger.child({ component: 'ingestion' });
+
+export function sanitizeEmbeddingLogMessage(raw) {
+  return redactSensitiveText(raw);
+}
+
+const defaultEmbeddingErrorLogger = (message, details) => {
+  ingestionLogger.error(details, message);
+};
+
+export function classifyEmbeddingError(err, { logError = defaultEmbeddingErrorLogger } = {}) {
+  if (
+    err instanceof DocumentIngestionError ||
+    isMissingApiKeyError(err) ||
+    isCorruptApiKeyError(err)
+  ) {
+    throw err;
+  }
+
+  const status = Number(
+    err?.status ?? err?.statusCode ?? err?.response?.status ?? err?.cause?.status
+  );
+  const code = String(err?.code ?? err?.cause?.code ?? '').trim().toUpperCase();
+  const message = String(err?.message ?? '');
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    /api[_ ]key[_ ]invalid|api key not valid|invalid api key|permission_denied/i.test(message)
+  ) {
+    throw new DocumentIngestionError(
+      'EMBEDDING_KEY_REJECTED',
+      400,
+      'Your Gemini API key was rejected by Google — please check or update it in API Keys.',
+      { cause: err }
+    );
+  }
+
+  if (
+    status === 429 ||
+    (Number.isInteger(status) && status >= 500) ||
+    message.startsWith('INVALID_EMBEDDING_DIMENSION') ||
+    /resource_exhausted|quota|rate limit|overloaded|unavailable|econnrefused|etimedout|econnreset|enotfound|fetch failed/i.test(message) ||
+    /ECONNREFUSED|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN/.test(code)
+  ) {
+    const sanitizedMessage = sanitizeEmbeddingLogMessage(message);
+    const causeRaw = err?.cause
+      ? (typeof err.cause === 'object' ? err.cause.message ?? String(err.cause) : String(err.cause))
+      : null;
+    const sanitizedCause = causeRaw ? sanitizeEmbeddingLogMessage(causeRaw) : undefined;
+
+    logError('[ingestion] Embedding provider unavailable:', {
+      status: Number.isFinite(status) ? status : null,
+      code: code || null,
+      message: sanitizedMessage,
+      ...(sanitizedCause ? { cause: sanitizedCause } : {})
+    });
+
+    throw new DocumentIngestionError(
+      'EMBEDDING_PROVIDER_UNAVAILABLE',
+      503,
+      'Embedding service is temporarily unavailable. Please try again in a moment.',
+      { cause: err }
+    );
+  }
+
+  throw err;
+}
 
 /**
  * Extract plain text from supported document buffers.
@@ -22,7 +134,7 @@ export async function extractTextFromBuffer(buffer, originalname = '', mimetype 
       // Support various export formats of pdf-parse
       if (typeof pdfModule === 'function') {
         const data = await pdfModule(buffer);
-        return data.text || '';
+        return typeof data?.text === 'string' ? data.text : '';
       } else if (pdfModule?.PDFParse) {
         const parser = new pdfModule.PDFParse({ data: buffer });
         try {
@@ -35,12 +147,27 @@ export async function extractTextFromBuffer(buffer, originalname = '', mimetype 
         }
       } else if (typeof pdfModule?.default === 'function') {
         const data = await pdfModule.default(buffer);
-        return data.text || '';
+        return typeof data?.text === 'string' ? data.text : '';
       }
-      return buffer.toString('utf-8');
+      throw new DocumentIngestionError(
+        'UNPARSEABLE_DOCUMENT',
+        422,
+        'Could not extract readable text from this PDF. Please upload a valid, text-based PDF, .txt, or .md file.'
+      );
     } catch (err) {
-      console.warn(`[ingestion] Failed to parse PDF with pdf-parse (${err.message}), falling back to text representation.`);
-      return buffer.toString('utf-8');
+      if (err instanceof DocumentIngestionError) {
+        throw err;
+      }
+      ingestionLogger.warn(
+        { err },
+        `Failed to parse PDF with pdf-parse (${sanitizeEmbeddingLogMessage(err.message)})`
+      );
+      throw new DocumentIngestionError(
+        'UNPARSEABLE_DOCUMENT',
+        422,
+        'Could not extract readable text from this PDF. Please upload a valid, unencrypted text-based PDF, .txt, or .md file.',
+        { cause: err }
+      );
     }
   }
 
@@ -127,32 +254,89 @@ export async function ingestDocument({
   dbClient = pool
 }) {
   if (!buffer || buffer.length === 0) {
-    throw new Error('File buffer is empty or missing');
+    throw new DocumentIngestionError(
+      'EMPTY_DOCUMENT',
+      400,
+      'Uploaded file is empty.'
+    );
   }
   if (!fileName) {
-    throw new Error('File name is required');
+    throw new DocumentIngestionError(
+      'INVALID_FILE_TYPE',
+      400,
+      'INVALID_FILE_TYPE: File name is required.'
+    );
   }
   if (!userId) {
-    throw new Error('userId is required for document ingestion');
+    throw new DocumentIngestionError(
+      'UNAUTHORIZED',
+      401,
+      'userId is required for document ingestion.'
+    );
+  }
+
+  const extension = path.extname(fileName).toLowerCase();
+  if (!['.pdf', '.txt', '.md'].includes(extension)) {
+    throw new DocumentIngestionError(
+      'INVALID_FILE_TYPE',
+      400,
+      'INVALID_FILE_TYPE: Only .pdf, .txt, and .md files are supported.'
+    );
   }
 
   // 1. Extract plain text
   const rawText = await extractTextFromBuffer(buffer, fileName, mimetype);
-  if (!rawText.trim()) {
-    throw new Error('Uploaded document contains no extractable text');
+  if (!rawText || !rawText.trim()) {
+    throw new DocumentIngestionError(
+      'EMPTY_DOCUMENT',
+      422,
+      'Uploaded document contains no extractable text. Scanned image-only PDFs or blank files cannot be indexed.'
+    );
   }
 
   // 2. Split into overlapping chunks
   const chunks = chunkDocumentText(rawText);
   if (chunks.length === 0) {
-    throw new Error('Failed to create text chunks from document');
+    throw new DocumentIngestionError(
+      'EMPTY_DOCUMENT',
+      422,
+      'Uploaded document contains no extractable text.'
+    );
   }
 
-  const embeddings = await embedDocuments(chunks, { userId });
-  const client = typeof dbClient.connect === 'function' ? await dbClient.connect() : dbClient;
+  // 3. Validate storage configuration before calling paid/external embeddings
+  let storageMode;
+  try {
+    storageMode = getStorageMode();
+  } catch (err) {
+    classifyStorageError(err);
+  }
+
+  // 4. Generate embeddings (uses strict BYOK precedence: User KeyRing -> process.env -> 400)
+  let embeddings;
+  try {
+    embeddings = await embedDocuments(chunks, { userId });
+  } catch (err) {
+    classifyEmbeddingError(err);
+  }
+
+  const documentId = randomUUID();
+  const storageKey = `${userId}/${documentId}${extension}`;
+  try {
+    await uploadOriginalFile({
+      key: storageKey,
+      buffer,
+      contentType: mimetype
+    });
+  } catch (err) {
+    classifyStorageError(err);
+  }
+
+  let client;
   const isDedicatedClient = typeof dbClient.connect === 'function';
 
   try {
+    client = isDedicatedClient ? await dbClient.connect() : dbClient;
     if (isDedicatedClient) {
       await client.query('BEGIN');
     }
@@ -184,9 +368,13 @@ export async function ingestDocument({
           file_name,
           content_chunk,
           embedding,
-          metadata
+          metadata,
+          document_id,
+          storage_mode,
+          storage_key,
+          s3_key
         )
-        VALUES ($1, $2, $3, $4, $5, $6::vector, $7::jsonb)
+        VALUES ($1, $2, $3, $4, $5, $6::vector, $7::jsonb, $8, $9, $10, $11)
         RETURNING id, file_name, source_type, created_at;
       `;
 
@@ -197,7 +385,16 @@ export async function ingestDocument({
         fileName,
         chunkText,
         vectorLiteral,
-        JSON.stringify(chunkMetadata)
+        JSON.stringify({
+          ...chunkMetadata,
+          documentId,
+          storageMode,
+          storageKey
+        }),
+        documentId,
+        storageMode,
+        storageKey,
+        storageMode === 's3' ? storageKey : null
       ]);
 
       insertedChunks.push(result.rows[0]);
@@ -208,18 +405,36 @@ export async function ingestDocument({
     }
 
     return {
-      documentId: insertedChunks[0]?.id,
+      documentId,
       fileName,
       totalChunks: insertedChunks.length,
+      storageMode,
       chunks: insertedChunks
     };
   } catch (err) {
-    if (isDedicatedClient) {
-      await client.query('ROLLBACK');
+    let rollbackError;
+    if (isDedicatedClient && client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (error) {
+        rollbackError = error;
+      }
+    }
+    let cleanupError;
+    try {
+      await deleteOriginalFile(storageKey, storageMode);
+    } catch (error) {
+      cleanupError = error;
+    }
+    if (rollbackError || cleanupError) {
+      throw new AggregateError(
+        [err, ...[rollbackError, cleanupError].filter(Boolean)],
+        'DOCUMENT_INGESTION_FAILED_WITH_CLEANUP_ERRORS'
+      );
     }
     throw err;
   } finally {
-    if (isDedicatedClient) {
+    if (isDedicatedClient && client) {
       client.release();
     }
   }

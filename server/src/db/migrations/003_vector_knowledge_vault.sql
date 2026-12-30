@@ -1,3 +1,6 @@
+-- Amazon RDS PostgreSQL note: pgvector ("vector") is a trusted extension on RDS PG 15.2+/16+.
+-- The RDS master user (rds_superuser) can execute CREATE EXTENSION directly.
+-- If migrating with a non-master role, pre-create the "vector" extension as the RDS master user first.
 CREATE EXTENSION IF NOT EXISTS "vector";
 
 CREATE TABLE IF NOT EXISTS document_memories (

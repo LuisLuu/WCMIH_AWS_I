@@ -54,7 +54,10 @@ export function buildKnowledgeVaultSearchQuery(queryEmbedding, options = {}) {
     params.push(options.fileName);
     filters.push(`LOWER(file_name) = LOWER($${params.length})`);
   }
-  params.push(options.limit || (options.fileName ? 20 : 5));
+  const requestedLimit = Number.isSafeInteger(options.limit)
+    ? options.limit
+    : 4;
+  params.push(Math.min(4, Math.max(1, requestedLimit)));
 
   return {
     sql: `

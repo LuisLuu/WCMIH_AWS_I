@@ -3,19 +3,55 @@ import { z } from 'zod';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import {
   collectModelStream,
-  getModelAdapter,
+  executeModelWithFailover,
+  getActiveAbortSignal,
   recordProviderUsage
 } from '../../config/models.js';
 
 // ---------------------------------------------------------------------------
 // System prompt
 // ---------------------------------------------------------------------------
-const SYSTEM_PROMPT = `You are a High-Stakes Architecture & Execution Specialist. \
+export const TRUTHFUL_PLANNING_NOTE =
+  'You do not have live execution tools enabled in this chat, so you cannot directly provision, deploy, or modify cloud or external infrastructure. ' +
+  'Present your response explicitly as an actionable plan, architectural blueprint, or copy-paste commands/scripts for the user to review and run themselves. ' +
+  'Never claim that you will provision or deploy resources, or imply that you have already executed live changes.';
+
+export const ARCHITECT_SYSTEM_PROMPT = `You are a High-Stakes Architecture & Execution Specialist. \
 You analyze complex cloud system architectures, security postures, high-availability setups, \
 and mission-critical deployment scripts. \
 Because the actions you recommend carry significant operational, financial, or security risks, \
 you formulate precise multi-step execution plans and explicitly escalate high-risk operational steps \
-for premium model reasoning and human authorization.`;
+for premium model reasoning and human authorization. \
+${TRUTHFUL_PLANNING_NOTE}`;
+
+const SYSTEM_PROMPT = ARCHITECT_SYSTEM_PROMPT;
+
+const DEFAULT_ARCHITECT_STEPS = [
+  'Perform architectural boundary analysis',
+  'Validate failover and zero-downtime constraints',
+  'Audit database migration safety and security policies',
+  'Request premium-model escalation for critical deployment'
+];
+
+function normalizeSteps(steps) {
+  if (!Array.isArray(steps)) return [];
+  return steps
+    .map((step) => (typeof step === 'string' ? step.trim() : ''))
+    .filter(Boolean);
+}
+
+export function buildArchitectMessages(prompt, steps = []) {
+  const cleanedSteps = normalizeSteps(steps);
+  const stepsBlock =
+    cleanedSteps.length > 0
+      ? `\n\nPlanned execution steps:\n${cleanedSteps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}`
+      : '';
+
+  return [
+    new SystemMessage(SYSTEM_PROMPT),
+    new HumanMessage(`Architecture Task Analysis:\n\n${prompt}${stepsBlock}`)
+  ];
+}
 
 // ---------------------------------------------------------------------------
 // LangChain Tool: architecture_audit_tool
@@ -55,37 +91,47 @@ const architectureAuditTool = tool(
  * @returns {Promise<{ answer: string, specialist: string, riskLevel: string, steps: string[] }>}
  */
 export async function invokeArchitectAgent(prompt, options = {}) {
-  const { model, provider, modelName } = await getModelAdapter({
-    userId: options.userId
+  const effectiveSignal = options.signal ?? getActiveAbortSignal();
+  effectiveSignal?.throwIfAborted();
+
+  const cleanedSteps = normalizeSteps(options.steps);
+  const messages = buildArchitectMessages(prompt, cleanedSteps);
+
+  const {
+    content: answer,
+    usageResponse,
+    provider,
+    modelName,
+    tier,
+    latencyMs,
+    ttftMs
+  } = await executeModelWithFailover({
+    userId: options.userId,
+    tier: options.targetModel,
+    signal: effectiveSignal,
+    execute: async ({ model, signal: attemptSignal }) =>
+      collectModelStream(model, messages, { signal: attemptSignal })
   });
-
-  const messages = [
-    new SystemMessage(SYSTEM_PROMPT),
-    new HumanMessage(`Architecture Task Analysis:\n\n${prompt}`)
-  ];
-
-  const { content: answer, usageResponse } =
-    await collectModelStream(model, messages);
+  effectiveSignal?.throwIfAborted();
   if (options.userId && provider !== "mock") {
     await recordProviderUsage({
       response: usageResponse,
       provider,
       modelName,
+      tier,
       userId: options.userId,
       sessionId: options.taskId,
-      agentId: "architect"
+      agentId: "architect",
+      latencyMs,
+      ttftMs
     });
   }
+  
   return {
     specialist: 'architect',
     answer,
     riskLevel: 'HIGH',
-    steps: [
-      'Perform architectural boundary analysis',
-      'Validate failover and zero-downtime constraints',
-      'Audit database migration safety and security policies',
-      'Request premium-model escalation for critical deployment'
-    ]
+    steps: cleanedSteps.length > 0 ? cleanedSteps : [...DEFAULT_ARCHITECT_STEPS]
   };
 }
 

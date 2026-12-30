@@ -6,9 +6,24 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "test:wcm52": "node test-wcm52-models.mjs",
-    "test:wcm44": "node test-wcm44-sessions.mjs",
+    "test": "node scripts/regression-sweep.mjs",
+    "test:vault": "node tests/test-vault-http.mjs",
+    "test:wcm35:http": "node tests/test-wcm35-approval-http.mjs",
+    "test:wcm43": "node tests/test-wcm43-auth.mjs",
+    "test:wcm44": "node tests/test-wcm44-sessions.mjs",
+    "test:wcm52": "node tests/test-wcm52-models.mjs",
+    "test:wcm53": "node tests/test-wcm53-failover.mjs",
+    "test:wcm54": "node tests/test-wcm54-storage.mjs",
+    "test:wcm62": "node tests/test-wcm62-http.mjs && node tests/test-wcm62-provider-priority.mjs",
+    "test:wcm69": "node tests/test-wcm69-quota-gating.mjs",
+    "test:wcm72": "node tests/test-wcm72-stream-hardening.mjs",
+    "test:wcm73": "node tests/test-wcm73-keyring-hardening.mjs",
+    "test:wcm103": "node tests/test-wcm103-hardening.mjs",
+    "test:wcm104": "node tests/test-wcm104-tls-and-telemetry.mjs",
+    "test:wcm105": "node tests/test-wcm105-logging-and-migrations.mjs",
+    "test:wcm109": "node tests/test-wcm109-onboarding-readiness.mjs",
+    "test:wcm110": "node tests/test-wcm110-localhost-compat.mjs",
+    "test:regression": "node scripts/regression-sweep.mjs",
     "db:migrate": "node src/db/migrate.js",
     "db:seed": "node src/db/seed.js"
   },
@@ -17,6 +32,8 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "@aws-sdk/client-kms": "^3.1184.0",
+    "@aws-sdk/client-s3": "^3.1184.0",
     "@langchain/core": "^1.4.1",
     "@langchain/google-genai": "^2.3.6",
     "@langchain/langgraph": "^1.7.5",
@@ -29,6 +46,8 @@
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
     "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
     "zod": "^4.6.7"
   }
 }

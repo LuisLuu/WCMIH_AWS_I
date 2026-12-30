@@ -34,6 +34,19 @@ const STATUS_LABELS = {
   invalid: 'Invalid',
 };
 
+function formatDocumentType(sourceType) {
+  if (!sourceType) return 'Document';
+  const normalized = String(sourceType).toLowerCase();
+  if (normalized.includes('pdf')) return 'PDF';
+  if (normalized.includes('markdown') || normalized === 'md' || normalized === '.md') {
+    return 'Markdown';
+  }
+  if (normalized.includes('text') || normalized === 'txt' || normalized === '.txt') {
+    return 'Text';
+  }
+  return String(sourceType).toUpperCase();
+}
+
 export default function KnowledgeVaultPanel() {
   const [documents, setDocuments] = useState([]);
   const [selectedItems, setSelectedItems] = useState([]);
@@ -209,7 +222,7 @@ export default function KnowledgeVaultPanel() {
         `/api/vault/documents/${encodeURIComponent(docId)}`,
         { method: 'DELETE' }
       );
-      setVaultMsg(`Deleted (${data.deletedChunks} chunks removed)`);
+      setVaultMsg('Removed document from Your Documents.');
       await loadDocuments();
     } catch (err) {
       setVaultError(err.message);
@@ -231,10 +244,10 @@ export default function KnowledgeVaultPanel() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-lg font-bold text-[#2B2E45]">
-              Knowledge Vault (pgvector)
+              Your Documents
             </h2>
             <p className="mt-1 text-xs text-[#767A96]">
-              Select one or more {ALLOWED_EXTENSIONS.join(', ')} files (max 10 MB each) with strict MIME and magic-byte validation.
+              Upload one or more PDF, Markdown, or text files ({ALLOWED_EXTENSIONS.join(', ')}, max 10 MB each), then ask questions about them in chat.
             </p>
           </div>
           <button
@@ -432,9 +445,13 @@ export default function KnowledgeVaultPanel() {
 
         <div className="mt-5 space-y-2">
           {documents.length === 0 ? (
-            <p className="py-6 text-center text-xs text-[#8C90AA]">
-              No documents ingested yet.
-            </p>
+            <div className="rounded-2xl border border-dashed border-[#E4E0F2] bg-[#FAF9FD] px-5 py-7 text-center">
+              <p className="text-sm font-semibold text-[#3A3E59]">No documents yet</p>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#767A96]">
+                Upload PDF, Markdown, or text files above. Once added, Project V can
+                reference them whenever you ask related questions in chat.
+              </p>
+            </div>
           ) : (
             documents.map((doc) => (
               <div
@@ -446,7 +463,12 @@ export default function KnowledgeVaultPanel() {
                     {doc.file_name}
                   </div>
                   <div className="text-xs text-[#7D829C]">
-                    {doc.chunk_count} chunks · {doc.source_type}
+                    {formatDocumentType(doc.source_type)} · Ready to search in chat
+                    {Number(doc.chunk_count) > 0
+                      ? ` (${doc.chunk_count} ${
+                          Number(doc.chunk_count) === 1 ? 'section' : 'sections'
+                        })`
+                      : ''}
                   </div>
                 </div>
                 <button

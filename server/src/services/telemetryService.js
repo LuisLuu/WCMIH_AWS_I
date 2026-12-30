@@ -1,5 +1,4 @@
-
-import { pool } from "../config/db.js";
+﻿import { pool } from "../config/db.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -28,6 +27,22 @@ function tokenCount(value, field) {
   return value;
 }
 
+function optionalMilliseconds(value, field) {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  if (
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > 2147483647
+  ) {
+    throw new Error(`Invalid ${field}`);
+  }
+
+  return value;
+}
+
 /**
  * WCM-30: Record actual AI model usage.
  *
@@ -43,7 +58,8 @@ export async function logModelUsage(data, db = pool) {
     modelName,
     promptTokens,
     completionTokens,
-    latencyMs = null
+    latencyMs = null,
+    ttftMs = null
   } = data;
 
   if (
@@ -61,40 +77,19 @@ export async function logModelUsage(data, db = pool) {
     throw new Error("Invalid sessionId");
   }
 
-  const safeProvider = requiredText(
-    provider, "provider", 50
-  );
-
-  const safeAgentId = requiredText(
-    agentId, "agentId", 50
-  );
-
-  const safeModelName = requiredText(
-    modelName, "modelName", 100
-  );
-
-  const input = tokenCount(
-    promptTokens, "promptTokens"
-  );
-
-  const output = tokenCount(
-    completionTokens, "completionTokens"
-  );
-
+  const safeProvider = requiredText(provider, "provider", 50);
+  const safeAgentId = requiredText(agentId, "agentId", 50);
+  const safeModelName = requiredText(modelName, "modelName", 100);
+  const input = tokenCount(promptTokens, "promptTokens");
+  const output = tokenCount(completionTokens, "completionTokens");
   const total = input + output;
 
   if (total > 2147483647) {
     throw new Error("Token total exceeds limit");
   }
 
-  if (
-    latencyMs !== null &&
-    (!Number.isSafeInteger(latencyMs) ||
-      latencyMs < 0 ||
-      latencyMs > 2147483647)
-  ) {
-    throw new Error("Invalid latencyMs");
-  }
+  const safeLatencyMs = optionalMilliseconds(latencyMs, "latencyMs");
+  const safeTtftMs = optionalMilliseconds(ttftMs, "ttftMs");
 
   const result = await db.query(
     `INSERT INTO telemetry_logs (
@@ -106,14 +101,15 @@ export async function logModelUsage(data, db = pool) {
       prompt_tokens,
       completion_tokens,
       total_tokens,
-      latency_ms
+      latency_ms,
+      ttft_ms
     )
     VALUES (
       $1, $2, $3, $4, $5,
-      $6, $7, $8, $9
+      $6, $7, $8, $9, $10
     )
     RETURNING id, user_id, provider,
-      model_name, total_tokens, created_at`,
+      model_name, total_tokens, latency_ms, ttft_ms, created_at`,
     [
       userId,
       sessionId,
@@ -123,7 +119,8 @@ export async function logModelUsage(data, db = pool) {
       input,
       output,
       total,
-      latencyMs
+      safeLatencyMs,
+      safeTtftMs
     ]
   );
 

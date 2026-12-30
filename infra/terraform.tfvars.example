@@ -1,0 +1,33 @@
+# Copy to terraform.tfvars (never commit terraform.tfvars).
+aws_region = "ap-southeast-1"
+
+# SSH is closed by default (use AWS SSM Session Manager).
+# Uncomment ONLY if you need temporary SSH from your own IP (never 0.0.0.0/0):
+# ssh_allowed_cidr = "203.0.113.10/32"
+# ec2_key_name     = "project-v-keypair"
+
+# AWS SSM Parameter Store prefix (without leading/trailing slashes) for prod secrets
+ssm_parameter_prefix = "project-v/prod"
+
+# Globally unique S3 bucket name for Knowledge Vault originals
+s3_bucket_name   = "project-v-vault-replace-unique"
+s3_force_destroy = false
+
+# RDS PostgreSQL settings (prefer passing db_password via TF_VAR_db_password)
+db_identifier          = "project-v-db"
+db_instance_class      = "db.t4g.micro"
+db_password            = "replace-with-strong-16plus-char-password"
+db_skip_final_snapshot = true
+
+# Optional AWS KMS key ARN if using KMS envelope encryption instead of LOCAL_KMS_KEY
+# kms_key_arn = "arn:aws:kms:ap-southeast-1:123456789012:key/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+
+# Source repo/ref for docker-compose.release.yml fetched by EC2 user_data
+release_repo = "LuisLuu/WCMIH_AWS_I"
+release_ref  = "main"
+
+# Opt-in GitHub Actions OIDC deploy role for zero-SSH CD (.github/workflows/deploy-aws.yml)
+# enable_github_oidc_deploy = true
+# github_repo               = "LuisLuu/WCMIH_AWS_I"
+# If this AWS account already has a GitHub OIDC provider, set its ARN:
+# github_oidc_provider_arn  = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"

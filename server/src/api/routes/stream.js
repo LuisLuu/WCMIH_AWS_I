@@ -1,24 +1,70 @@
+﻿import {
+  ALLOWED_PREFERRED_PROVIDERS,
+  normalizeModelTier,
+  resolveProviderModelName,
+  withPreferredProvider
+} from "../../config/models.js";
+import {
+  reconcileQuota,
+  releaseQuota,
+  reserveQuota
+} from "../../services/quotaGuard.js";
+import { recordProviderThrottle } from "../../services/providerLimitsService.js";
+import { withTraceSpanHandler } from "../../streaming/traceSpanBus.js";
 import {
   getStreamErrorDiagnostics,
   formatStreamError,
   isAbortError
 } from "../../streaming/streamErrorFormatter.js";
+import { withFailoverEventHandler } from "../../services/modelExecutionGuard.js";
 import { getGraphRuntime } from "../../agents/graphRuntime.js";
+import {
+  normalizeRoutingPreference,
+  withRoutingPreference
+} from "../../agents/routingPreference.js";
+import { withUserDocumentContext } from "../../agents/supervisor.js";
 import {
   runGraphStream,
   runMockStream,
   sendSSE
 } from "../../streaming/streamService.js";
 import { pool } from "../../config/db.js";
+import { logger } from "../../config/logger.js";
 import express from "express";
 import { randomUUID } from "node:crypto";
 
-const router = express.Router();
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_ROUTING_DOCUMENT_NAMES = 10;
+
+export async function loadUserDocumentNames(
+  userId,
+  { db = pool, limit = MAX_ROUTING_DOCUMENT_NAMES } = {}
+) {
+  if (!userId || typeof userId !== "string") {
+    return [];
+  }
+  try {
+    const { rows } = await db.query(
+      `SELECT file_name
+       FROM document_memories
+       WHERE user_id = $1
+         AND file_name IS NOT NULL
+         AND TRIM(file_name) <> ''
+       GROUP BY file_name
+       ORDER BY MAX(created_at) DESC
+       LIMIT $2`,
+      [userId, limit]
+    );
+    return rows
+      .map((row) => (typeof row?.file_name === "string" ? row.file_name.trim() : ""))
+      .filter(Boolean)
+      .slice(0, limit);
+  } catch (err) {
+    logger.warn({ component: "stream", err }, "Failed to load user document names for routing");
+    return [];
+  }
+}
 
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
@@ -27,7 +73,7 @@ async function ensureSessionForStream({ userId, requestedSessionId, prompt }) {
   const autoTitle = prompt.trim().slice(0, 80);
 
   if (requestedSessionId) {
-    if (!UUID_REGEX.test(requestedSessionId)) {
+    if (typeof requestedSessionId !== "string" || !UUID_REGEX.test(requestedSessionId)) {
       const err = new Error("INVALID_SESSION_ID");
       err.status = 400;
       throw err;
@@ -88,10 +134,11 @@ async function ensureSessionForStream({ userId, requestedSessionId, prompt }) {
 
 async function saveSessionMessage({ sessionId, role, content, agent = null, metadata = {} }) {
   if (!content || !content.trim()) return;
+  const safeMetadata = metadata && typeof metadata === "object" ? metadata : {};
   await pool.query(
     `INSERT INTO session_messages (session_id, role, content, agent, metadata)
      VALUES ($1, $2, $3, $4, $5::jsonb)`,
-    [sessionId, role, content, agent, JSON.stringify(metadata)]
+    [sessionId, role, content, agent, JSON.stringify(safeMetadata)]
   );
   await pool.query(
     `UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
@@ -106,8 +153,19 @@ async function createPendingActionRecord({
   specialist,
   targetModel,
   steps,
+  rationale = null,
+  subtasks = [],
   stateValues
 }) {
+  const safeSteps = Array.isArray(steps) ? steps : [];
+  const safeRationale =
+    typeof rationale === "string"
+      ? rationale
+      : (typeof stateValues?.rationale === "string" ? stateValues.rationale : null);
+  const safeSubtasks = Array.isArray(subtasks)
+    ? subtasks
+    : (Array.isArray(stateValues?.subtasks) ? stateValues.subtasks : []);
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -137,7 +195,13 @@ async function createPendingActionRecord({
         threadId,
         "ESCALATED_EXECUTION",
         specialist || "general",
-        JSON.stringify({ prompt, targetModel, steps }),
+        JSON.stringify({
+          prompt,
+          targetModel,
+          steps: safeSteps,
+          rationale: safeRationale,
+          subtasks: safeSubtasks
+        }),
         JSON.stringify(stateValues || {}),
         500
       ]
@@ -151,26 +215,40 @@ async function createPendingActionRecord({
       expiresAt: rows[0].expires_at,
       specialist,
       targetModel,
-      steps
+      steps: safeSteps,
+      rationale: safeRationale,
+      subtasks: safeSubtasks
     };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
-    console.error("[stream/hitl] Failed to persist pending action:", err.message);
+    logger.error({ component: "stream/hitl", err }, "Failed to persist pending action");
     return {
       specialist,
       targetModel,
-      steps
+      steps: safeSteps,
+      rationale: safeRationale,
+      subtasks: safeSubtasks
     };
   } finally {
     client.release();
   }
 }
 
-router.post("/stream", async (req, res) => {
+export function createStreamRouter({
+  getGraphRuntime: resolveGraphRuntime = getGraphRuntime
+} = {}) {
+  const router = express.Router();
+
+  router.post("/stream", async (req, res) => {
   const userId = req.user?.sub;
   const prompt = req.body?.prompt;
-  const requestedSessionId = req.body?.sessionId || null;
-  const requestedSessionId = req.body?.sessionId;
+  const preferredProvider = req.body?.preferredProvider;
+  const routingPreference = normalizeRoutingPreference(req.body?.routingPreference);
+  const hasSessionId =
+    req.body?.sessionId !== undefined &&
+    req.body?.sessionId !== null &&
+    req.body?.sessionId !== "";
+  const requestedSessionId = hasSessionId ? req.body.sessionId : null;
 
   if (!userId) {
     return res.status(401).json({
@@ -187,6 +265,89 @@ router.post("/stream", async (req, res) => {
       error: "INVALID_PROMPT"
     });
   }
+  // WCM-62: Validate manually selected AI provider.
+  if (
+    preferredProvider !== undefined &&
+    (
+      typeof preferredProvider !== "string" ||
+      !ALLOWED_PREFERRED_PROVIDERS.includes(preferredProvider)
+    )
+  ) {
+    return res.status(400).json({
+      error: "INVALID_PREFERRED_PROVIDER",
+      allowedProviders: ALLOWED_PREFERRED_PROVIDERS
+    });
+  }
+  if (requestedSessionId !== null) {
+    if (typeof requestedSessionId !== "string" || !UUID_REGEX.test(requestedSessionId)) {
+      return res.status(400).json({
+        error: "INVALID_SESSION_ID"
+      });
+    }
+
+    const alreadyActive = Array.from(activeStreams.values()).some(
+      (stream) => stream.sessionId === requestedSessionId
+    );
+    if (alreadyActive) {
+      return res.status(409).json({
+        error: "SESSION_STREAM_ALREADY_ACTIVE"
+      });
+    }
+  }
+
+  const useMock = process.env.WCM39_MOCK_GRAPH === "true";
+
+  // WCM-69: Tier-aware quota gating.
+  // Free-tier routing (e.g. gemini-3.5-flash-lite) is exempt from hard daily spend blocks;
+  // premium / monitored paths reserve quota up front and reconcile/release after execution.
+  let quotaReservation = { allowed: true, exempt: true, reservedTokens: 0 };
+  let quotaModelName = null;
+  let quotaSettled = false;
+
+  if (!useMock) {
+    const quotaTier = normalizeModelTier(req.body?.tier);
+    const quotaProvider =
+      process.env.MOCK_AGENTS === "true" && quotaTier === "premium"
+        ? "mock"
+        : (preferredProvider || "gemini");
+    quotaModelName =
+      quotaProvider === "mock"
+        ? "mock-model"
+        : resolveProviderModelName(quotaProvider, quotaTier);
+    const estimatedTokens = Math.max(
+      500,
+      Math.min(4000, Math.ceil(prompt.trim().length / 4) + 500)
+    );
+
+    try {
+      quotaReservation = await reserveQuota({
+        userId,
+        provider: quotaProvider,
+        modelName: quotaModelName,
+        tier: quotaTier,
+        estimatedTokens
+      });
+    } catch (err) {
+      (req.log || logger).error({ component: "stream/quota", err }, "Stream quota reservation failed");
+      return res.status(500).json({
+        error: "QUOTA_CHECK_FAILED",
+        message: "Failed to verify daily token quota."
+      });
+    }
+
+    if (!quotaReservation.allowed) {
+      const status =
+        quotaReservation.reason === "DAILY_QUOTA_EXCEEDED" ? 429 : 403;
+      return res.status(status).json({
+        error: quotaReservation.reason,
+        message:
+          quotaReservation.reason === "DAILY_QUOTA_EXCEEDED"
+            ? "Daily token quota exceeded. Use the free tier or wait for the daily UTC reset."
+            : "Requested model is not permitted under the active quota policy.",
+        remainingTokens: quotaReservation.remainingTokens ?? 0
+      });
+    }
+  }
 
   let sessionId;
   try {
@@ -201,56 +362,23 @@ router.post("/stream", async (req, res) => {
       content: prompt.trim()
     });
   } catch (err) {
+    if (quotaReservation.reservedTokens > 0 && quotaModelName && !quotaSettled) {
+      quotaSettled = true;
+      await releaseQuota({
+        userId,
+        modelName: quotaModelName,
+        tokens: quotaReservation.reservedTokens
+      }).catch((releaseErr) =>
+        (req.log || logger).error(
+          { component: "stream/quota", err: releaseErr },
+          "Failed to release stream quota after session error"
+        )
+      );
+    }
     return res.status(err.status || 500).json({
       error: err.code || err.message || "SESSION_ERROR",
       message: err.message
     });
-  }
-
-  if (
-    requestedSessionId !== undefined &&
-    (typeof requestedSessionId !== "string" ||
-      !UUID_PATTERN.test(requestedSessionId))
-  ) {
-    return res.status(400).json({
-      error: "INVALID_SESSION_ID"
-    });
-  }
-
-  const sessionId = requestedSessionId || randomUUID();
-  const activeSession = Array.from(activeStreams.values())
-    .some(stream => stream.sessionId === sessionId);
-
-  if (activeSession) {
-    return res.status(409).json({
-      error: "SESSION_STREAM_ALREADY_ACTIVE"
-    });
-  }
-
-  if (requestedSessionId) {
-    const { rows } = await pool.query(
-      `UPDATE sessions
-       SET title = CASE
-             WHEN title = 'New Chat' THEN $3
-             ELSE title
-           END,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND user_id = $2
-       RETURNING id`,
-      [sessionId, userId, prompt.trim().slice(0, 120)]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({
-        error: "SESSION_NOT_FOUND"
-      });
-    }
-  } else {
-    await pool.query(
-      `INSERT INTO sessions (id, user_id, title, workspace_type)
-       VALUES ($1, $2, $3, 'CHAT')`,
-      [sessionId, userId, prompt.trim().slice(0, 120)]
-    );
   }
 
   const streamId = randomUUID();
@@ -276,36 +404,100 @@ router.post("/stream", async (req, res) => {
     }
   };
 
+  const onSocketError = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error("CLIENT_DISCONNECTED"));
+    }
+  };
+
   res.once("close", onClose);
+  res.once("error", onSocketError);
 
   const heartbeat = setInterval(() => {
-    if (!res.destroyed && !res.writableEnded) {
-      res.write(": heartbeat\n\n");
+    if (!res.destroyed && !res.writableEnded && !res.socket?.destroyed) {
+      try {
+        res.write(": heartbeat\n\n");
+      } catch {
+        if (!controller.signal.aborted) {
+          controller.abort(new Error("CLIENT_DISCONNECTED"));
+        }
+      }
     }
   }, 15000);
 
   let assistantBuffer = "";
   let assistantAgent = "specialist";
+  let lastOrchestratorDecision = null;
+  let capturedSources = [];
+  let actualTokensUsed = 0;
+  let sawUsageSpan = false;
+  const capturedSpans = [];
+  const capturedFailovers = [];
+  const streamStartedAt = performance.now();
+
+  const settleStreamQuota = async ({ failedOrCancelled = false, awaitingApproval = false } = {}) => {
+    if (quotaSettled || quotaReservation.reservedTokens <= 0 || !quotaModelName) {
+      return;
+    }
+    quotaSettled = true;
+
+    try {
+      if (sawUsageSpan) {
+        await reconcileQuota({
+          userId,
+          modelName: quotaModelName,
+          reservedTokens: quotaReservation.reservedTokens,
+          actualTokens: actualTokensUsed
+        });
+      } else if (failedOrCancelled || awaitingApproval) {
+        await releaseQuota({
+          userId,
+          modelName: quotaModelName,
+          tokens: quotaReservation.reservedTokens
+        });
+      }
+    } catch (releaseErr) {
+      (req.log || logger).error({ component: "stream/quota", err: releaseErr }, "Failed to reconcile stream quota");
+    }
+  };
 
   try {
     sendSSE(res, "ready", {
       streamId,
       sessionId,
-      status: "streaming"
+      status: "streaming",
+      routingPreference
     });
 
     const send = async (event, data) => {
       if (controller.signal.aborted) return;
-      if (event === "token" && typeof data?.content === "string") {
+      if (event === "orchestrator_decision" && data && typeof data === "object") {
+        lastOrchestratorDecision = data;
+      } else if (event === "sources" && Array.isArray(data?.sources)) {
+        capturedSources = data.sources;
+      } else if (event === "token" && typeof data?.content === "string") {
         assistantBuffer += data.content;
         if (data.agent) assistantAgent = data.agent;
+      } else if (event === "failover") {
+        assistantBuffer = "";
+        assistantAgent = "specialist";
+        if (data && typeof data === "object") {
+          capturedFailovers.push({
+            fromProvider: data.fromProvider || data.failedProvider || data.provider || null,
+            toProvider: data.toProvider || null,
+            ...(data.fromModel ? { fromModel: data.fromModel } : {}),
+            ...(data.toModel ? { toModel: data.toModel } : {}),
+            reason: data.reason || data.code || null,
+            timestamp: data.timestamp || new Date().toISOString()
+          });
+        }
       }
       if (!sendSSE(res, event, data)) {
-        controller.abort();
+        if (!controller.signal.aborted) {
+          controller.abort(new Error("CLIENT_DISCONNECTED"));
+        }
       }
     };
-
-    const useMock = process.env.WCM39_MOCK_GRAPH === "true";
 
     const result = useMock
       ? await runMockStream({
@@ -314,31 +506,99 @@ router.post("/stream", async (req, res) => {
           send
         })
       : await (async () => {
-          const { graph } = await getGraphRuntime();
+          const { graph } = await resolveGraphRuntime();
+          if (controller.signal.aborted) {
+            return { status: "cancelled" };
+          }
 
-          return runGraphStream({
-            graph,
-            prompt,
-            userId,
-            threadId: sessionId,
-            signal: controller.signal,
-            send,
-            onApprovalRequired: (details) =>
-              createPendingActionRecord({
-                userId,
-                ...details
-              })
-          });
+          const userDocumentNames = await loadUserDocumentNames(userId);
+          if (controller.signal.aborted) {
+            return { status: "cancelled" };
+          }
+
+          return withTraceSpanHandler(
+            (span) => {
+              if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
+                actualTokensUsed += span.totalTokens;
+                sawUsageSpan = true;
+              }
+              if (span && typeof span === "object") {
+                capturedSpans.push(span);
+              }
+              return send("model_span", span);
+            },
+            () => withFailoverEventHandler(
+              (event) => {
+                const reasonText = String(event?.reason || event?.error || event?.code || "");
+                const failedProvider = event?.fromProvider || event?.failedProvider || event?.provider;
+                if (failedProvider && /429|rate|quota|exhausted|limit/i.test(reasonText)) {
+                  recordProviderThrottle(failedProvider, event?.retryAfterSeconds || 60, "FAILOVER_429");
+                }
+                return send("failover", event);
+              },
+              () => withPreferredProvider(
+                preferredProvider,
+                () => withRoutingPreference(
+                  routingPreference,
+                  () => withUserDocumentContext(
+                    userDocumentNames,
+                    () => runGraphStream({
+                      graph,
+                      prompt,
+                      userId,
+                      threadId: sessionId,
+                      signal: controller.signal,
+                      send,
+                      onApprovalRequired: (details) =>
+                        createPendingActionRecord({
+                          userId,
+                          ...details
+                        })
+                    })
+                  )
+                )
+              )
+            )
+          );
         })();
 
-    if (result.status === "completed" && assistantBuffer.trim()) {
+    await settleStreamQuota({
+      failedOrCancelled: result.status === "cancelled",
+      awaitingApproval: result.status === "awaiting_approval"
+    });
+
+    if (result.status === "completed" && !controller.signal.aborted && assistantBuffer.trim()) {
+      const finalDecision = result.orchestratorDecision ?? lastOrchestratorDecision ?? null;
+      const finalSubtaskResults = Array.isArray(result.subtaskResults)
+        ? result.subtaskResults
+        : [];
+      const finalSources =
+        Array.isArray(result.sources) && result.sources.length > 0
+          ? result.sources
+          : capturedSources;
+      const modelSpan =
+        capturedSpans.length > 0
+          ? capturedSpans[capturedSpans.length - 1]
+          : null;
+      const assistantMetadata = {
+        ...(finalDecision ? { orchestratorDecision: finalDecision } : {}),
+        ...(finalSubtaskResults.length > 0 ? { subtaskResults: finalSubtaskResults } : {}),
+        ...(finalSources.length > 0 ? { sources: finalSources } : {}),
+        ...(modelSpan ? { modelSpan } : {}),
+        ...(capturedSpans.length > 0 ? { modelSpans: capturedSpans } : {}),
+        ...(capturedFailovers.length > 0 ? { failovers: capturedFailovers } : {}),
+        ...(routingPreference !== "balanced" ? { routingPreference } : {}),
+        latencyMs: Math.max(0, Math.round(performance.now() - streamStartedAt))
+      };
+
       await saveSessionMessage({
         sessionId,
         role: "assistant",
         content: assistantBuffer,
-        agent: assistantAgent
+        agent: assistantAgent,
+        metadata: assistantMetadata
       }).catch((err) =>
-        console.error("[stream] Failed to persist assistant message:", err.message)
+        (req.log || logger).error({ component: "stream", err }, "Failed to persist assistant message")
       );
     }
 
@@ -354,21 +614,36 @@ router.post("/stream", async (req, res) => {
       });
     }
   } catch (error) {
+    await settleStreamQuota({ failedOrCancelled: true });
+
     if (isAbortError(error, controller.signal)) {
+      if (!res.destroyed && !res.writableEnded) {
+        sendSSE(res, "cancelled", {
+          streamId,
+          sessionId,
+          status: "cancelled"
+        });
+      }
       return;
     }
 
-    console.error("[WCM-40] Stream execution failed:", {
-      code: formatStreamError(error).code,
-      cause: getStreamErrorDiagnostics(error)
-    });
+    (req.log || logger).error(
+      {
+        component: "stream",
+        code: formatStreamError(error).code,
+        cause: getStreamErrorDiagnostics(error)
+      },
+      "Stream execution failed"
+    );
 
     if (!res.destroyed && !res.writableEnded) {
       sendSSE(res, "error", formatStreamError(error));
     }
   } finally {
+    await settleStreamQuota({ failedOrCancelled: true });
     clearInterval(heartbeat);
     res.removeListener("close", onClose);
+    res.removeListener("error", onSocketError);
     activeStreams.delete(streamId);
 
     if (!res.destroyed && !res.writableEnded) {
@@ -388,7 +663,9 @@ router.post("/stream/:streamId/cancel", (req, res) => {
     });
   }
 
-  stream.controller.abort();
+  if (!stream.controller.signal.aborted) {
+    stream.controller.abort(new Error("STREAM_CANCELLED"));
+  }
 
   return res.status(200).json({
     status: "cancellation_requested",
@@ -396,4 +673,7 @@ router.post("/stream/:streamId/cancel", (req, res) => {
   });
 });
 
-export default router;
+  return router;
+}
+
+export default createStreamRouter();

@@ -1,3 +1,11 @@
+.git
+.gitignore
 node_modules
+dist
+coverage
+storage
 .env
-npm-debug.log
+.env.*
+!.env.example
+npm-debug.log*
+*.log
