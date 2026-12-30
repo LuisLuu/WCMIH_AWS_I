@@ -90,7 +90,7 @@ resource "aws_instance" "app" {
     RELEASE_REPO="${var.release_repo}"
     RELEASE_REF="${var.release_ref}"
     DEFAULT_GHCR_OWNER="${lower(split("/", var.release_repo)[0])}"
-    KMS_KEY_ARN="${coalesce(var.kms_key_arn, "")}"
+    KMS_KEY_ARN="${var.kms_key_arn != null ? var.kms_key_arn : ""}"
     CLI_IMAGE_TAG="$${1:-}"
 
     mkdir -p "$APP_DIR"
