@@ -143,6 +143,8 @@ export async function runGraphStream({
   prompt,
   userId,
   threadId,
+  selectedDocumentIds = [],
+  selectedDocumentNames = [],
   signal,
   send,
   onApprovalRequired
@@ -174,6 +176,8 @@ export async function runGraphStream({
           taskId: threadId,
           userId,
           prompt: prompt.trim(),
+          selectedDocumentIds: Array.isArray(selectedDocumentIds) ? selectedDocumentIds : [],
+          selectedDocumentNames: Array.isArray(selectedDocumentNames) ? selectedDocumentNames : [],
           messages: [{
             role: "user",
             content: prompt.trim(),
