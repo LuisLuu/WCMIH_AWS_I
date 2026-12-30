@@ -152,7 +152,8 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
     sessionId = null,
     limit = MAX_RETRIEVAL_CHUNKS,
     steps = [],
-    signal = null
+    signal = null,
+    documentIds = []
   } = options;
   const effectiveSignal = signal ?? getActiveAbortSignal();
   effectiveSignal?.throwIfAborted();
@@ -165,19 +166,38 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   const queryEmbedding = await embedQuery(userQuery, { userId });
   effectiveSignal?.throwIfAborted();
 
-  const fileName = extractFileNameReference(userQuery);
-  let rawChunks = await searchKnowledgeVault(queryEmbedding, {
-    limit: topK,
-    userId,
-    sourceType,
-    fileName
-  });
-  if (rawChunks.length === 0 && fileName) {
+  const selectedDocIds = Array.isArray(documentIds)
+    ? documentIds.filter((id) => typeof id === 'string' && id.trim())
+    : [];
+  const hasSelectedDocs = selectedDocIds.length > 0;
+
+  let rawChunks;
+  if (hasSelectedDocs) {
     rawChunks = await searchKnowledgeVault(queryEmbedding, {
       limit: topK,
       userId,
-      sourceType
+      sourceType,
+      documentIds: selectedDocIds
     });
+    console.log('[retrieval] STRICT documentIds filter:', {
+      selectedDocIds,
+      matchedFiles: [...new Set(rawChunks.map((r) => r.file_name))]
+    });
+  } else {
+    const fileName = extractFileNameReference(userQuery);
+    rawChunks = await searchKnowledgeVault(queryEmbedding, {
+      limit: topK,
+      userId,
+      sourceType,
+      fileName
+    });
+    if (rawChunks.length === 0 && fileName) {
+      rawChunks = await searchKnowledgeVault(queryEmbedding, {
+        limit: topK,
+        userId,
+        sourceType
+      });
+    }
   }
   effectiveSignal?.throwIfAborted();
 
@@ -186,7 +206,9 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
   let sources = [];
 
   if (rawChunks.length === 0) {
-    contextString = 'No relevant documents were found in the Knowledge Vault.';
+    contextString = hasSelectedDocs
+      ? 'No relevant excerpts were found in the selected document(s) in the Knowledge Vault.'
+      : 'No relevant documents were found in the Knowledge Vault.';
   } else {
     sources = [...new Set(rawChunks.map((r) => r.file_name))];
 
@@ -205,7 +227,6 @@ export async function invokeRetrievalAgent(userQuery, options = {}) {
       })
       .join('\n\n---\n\n');
   }
-
   // ── Step 4: Call the LLM ──────────────────────────────────────────────────
   const messages = buildRetrievalMessages(userQuery, contextString, steps);
 
