@@ -113,12 +113,36 @@ On first boot, EC2 `user_data` installs Docker, Docker Compose plugin, AWS CLI v
 ### Step 5 — `$0` Teardown (`terraform destroy`)
 
 1. Set GitHub Actions repository variable `AWS_DEPLOY_ENABLED` to `false` (or delete it) so future `v*` tag releases stay green while AWS is torn down.
-2. Set `s3_force_destroy = true` and `db_skip_final_snapshot = true` in `infra/terraform.tfvars` if you want a clean teardown with zero retained bucket/snapshot fees, then destroy:
+2. Ensure `production_mode = false` (apply once first if RDS deletion protection was enabled), set `s3_force_destroy = true` in `infra/terraform.tfvars` if you want a clean teardown with zero retained bucket/snapshot fees, then destroy:
 
 ```bash
 cd infra
 terraform destroy
 ```
+
+### Public Launch (Custom Domain + Elastic IP)
+
+All production launch toggles are opt-in and default to `false` / `""` so the `$0` demo flow stays unchanged. When launching publicly on a custom domain:
+
+1. **Enable production flags in `infra/terraform.tfvars`:**
+   ```hcl
+   enable_elastic_ip = true
+   custom_domain     = "app.projectv.ai" # bare hostname (no protocol or trailing slash)
+   production_mode   = true              # RDS 7-day backups, deletion protection, and final snapshot
+   # ec2_instance_type = "t3.small"      # optional vertical scale-up from t3.micro
+   ```
+2. **Apply Terraform (`terraform apply`) and note the static IP:**
+   ```bash
+   cd infra
+   terraform apply
+   terraform output ec2_public_ip
+   terraform output app_url
+   ```
+   EC2 `user_data` / `/opt/project-v/sync-and-up.sh` automatically injects `APP_DOMAIN`, `APP_URL`, `CLIENT_URL`, and `OAUTH_CALLBACK_BASE_URL` using `custom_domain` (no manual `.env.prod` edits needed).
+3. **Point your DNS `A` record at `ec2_public_ip`:**
+   - Create an `A` record for your `custom_domain` (e.g., `app.projectv.ai`) pointing to the `ec2_public_ip` Elastic IP output (use a low TTL like `60–300s`).
+   - Once DNS propagates, Caddy automatically completes the Let's Encrypt ACME challenge and serves HTTPS on `https://<custom_domain>`.
+   - Update your Google/GitHub OAuth app Authorized Redirect URIs to `https://<custom_domain>/api/auth/{google,github}/callback`.
 
 ---
 

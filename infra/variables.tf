@@ -167,3 +167,26 @@ variable "github_oidc_provider_arn" {
   type        = string
   default     = null
 }
+
+variable "enable_elastic_ip" {
+  description = "Opt-in flag to allocate and attach a static AWS Elastic IP to the Project V EC2 instance for stable DNS A records."
+  type        = bool
+  default     = false
+}
+
+variable "custom_domain" {
+  description = "Optional custom production hostname for Caddy auto-TLS (e.g. \"app.projectv.ai\" — no protocol or trailing slash). Leave empty to fall back to automatic <ip>.sslip.io."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.custom_domain) == "" || (!can(regex("://", var.custom_domain)) && !can(regex("[/\\s]", trimspace(var.custom_domain))))
+    error_message = "custom_domain must be empty or a bare hostname without protocol (e.g. https://), path/trailing slash, or whitespace."
+  }
+}
+
+variable "production_mode" {
+  description = "Opt-in flag enabling production RDS safety guardrails (7-day automated backups, deletion protection, and final snapshot on destroy). Keep false for $0 demo teardowns."
+  type        = bool
+  default     = false
+}

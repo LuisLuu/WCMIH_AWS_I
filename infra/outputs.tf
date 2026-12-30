@@ -1,11 +1,11 @@
 output "ec2_public_ip" {
-  description = "Public IPv4 address of the Project V EC2 instance."
-  value       = aws_instance.app.public_ip
+  description = "Effective public IPv4 address of the Project V EC2 instance (Elastic IP when enable_elastic_ip is true, otherwise ephemeral EC2 public IP)."
+  value       = local.public_ip
 }
 
 output "app_url" {
-  description = "Computed automatic HTTPS URL via sslip.io for the EC2 public IP."
-  value       = "https://${replace(aws_instance.app.public_ip, ".", "-")}.sslip.io"
+  description = "Effective HTTPS URL for Project V (custom_domain when set, otherwise automatic sslip.io URL for the effective public IP)."
+  value       = "https://${local.app_domain}"
 }
 
 output "rds_endpoint" {

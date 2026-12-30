@@ -91,6 +91,7 @@ resource "aws_instance" "app" {
     RELEASE_REF="${var.release_ref}"
     DEFAULT_GHCR_OWNER="${lower(split("/", var.release_repo)[0])}"
     KMS_KEY_ARN="${var.kms_key_arn != null ? var.kms_key_arn : ""}"
+    CUSTOM_DOMAIN="${local.custom_domain}"
     CLI_IMAGE_TAG="$${1:-}"
 
     mkdir -p "$APP_DIR"
@@ -127,22 +128,26 @@ resource "aws_instance" "app" {
       exit 0
     fi
 
-    # Resolve public IP via IMDSv2 for automatic sslip.io HTTPS domain
-    IMDS_TOKEN=$(curl -fsSL -X PUT "http://169.254.169.254/latest/api/token" \
-      -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" || true)
-    PUBLIC_IP=""
-    if [ -n "$IMDS_TOKEN" ]; then
-      PUBLIC_IP=$(curl -fsSL -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
-        "http://169.254.169.254/latest/meta-data/public-ipv4" || true)
-    fi
-
     SSM_APP_DOMAIN=$(printf '%s' "$SSM_MAP" | jq -r '.APP_DOMAIN // empty')
-    if [ -n "$SSM_APP_DOMAIN" ]; then
+    if [ -n "$CUSTOM_DOMAIN" ]; then
+      APP_DOMAIN="$CUSTOM_DOMAIN"
+    elif [ -n "$SSM_APP_DOMAIN" ]; then
       APP_DOMAIN="$SSM_APP_DOMAIN"
-    elif [ -n "$PUBLIC_IP" ]; then
-      APP_DOMAIN="$(printf '%s' "$PUBLIC_IP" | tr '.' '-').sslip.io"
     else
-      APP_DOMAIN=":80"
+      # Resolve public IP via IMDSv2 for automatic sslip.io HTTPS domain
+      IMDS_TOKEN=$(curl -fsSL -X PUT "http://169.254.169.254/latest/api/token" \
+        -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" || true)
+      PUBLIC_IP=""
+      if [ -n "$IMDS_TOKEN" ]; then
+        PUBLIC_IP=$(curl -fsSL -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+          "http://169.254.169.254/latest/meta-data/public-ipv4" || true)
+      fi
+
+      if [ -n "$PUBLIC_IP" ]; then
+        APP_DOMAIN="$(printf '%s' "$PUBLIC_IP" | tr '.' '-').sslip.io"
+      else
+        APP_DOMAIN=":80"
+      fi
     fi
 
     if [ "$APP_DOMAIN" = ":80" ]; then
@@ -244,4 +249,23 @@ resource "aws_instance" "app" {
     Project     = "project-v"
     Environment = "prod"
   }
+}
+
+resource "aws_eip" "app" {
+  count = var.enable_elastic_ip ? 1 : 0
+
+  domain   = "vpc"
+  instance = aws_instance.app.id
+
+  tags = {
+    Name        = "${var.project_name}-eip"
+    Project     = "project-v"
+    Environment = "prod"
+  }
+}
+
+locals {
+  custom_domain = trimspace(var.custom_domain)
+  public_ip     = var.enable_elastic_ip ? aws_eip.app[0].public_ip : aws_instance.app.public_ip
+  app_domain    = local.custom_domain != "" ? local.custom_domain : "${replace(local.public_ip, ".", "-")}.sslip.io"
 }
