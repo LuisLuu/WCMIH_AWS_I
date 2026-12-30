@@ -22,3 +22,8 @@ output "iam_role_arn" {
   description = "ARN of the keyless ProjectV-EC2-Role attached to the EC2 instance."
   value       = aws_iam_role.ec2.arn
 }
+
+output "cloudwatch_log_group_name" {
+  description = "CloudWatch Logs group name receiving production Docker container logs."
+  value       = aws_cloudwatch_log_group.app.name
+}

@@ -137,3 +137,15 @@ variable "release_ref" {
   type        = string
   default     = "main"
 }
+
+variable "cloudwatch_log_group_name" {
+  description = "CloudWatch Logs group name for production Docker container logs."
+  type        = string
+  default     = "/project-v/prod"
+}
+
+variable "cloudwatch_log_retention_days" {
+  description = "Retention period in days for the production CloudWatch log group (default 7 to stay inside AWS Free Tier)."
+  type        = number
+  default     = 7
+}

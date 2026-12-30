@@ -1,0 +1,24 @@
+services:
+  migrate:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-ap-southeast-1}
+        awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/project-v/prod}
+        awslogs-stream-prefix: migrate
+
+  api:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-ap-southeast-1}
+        awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/project-v/prod}
+        awslogs-stream-prefix: api
+
+  web:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-ap-southeast-1}
+        awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/project-v/prod}
+        awslogs-stream-prefix: web

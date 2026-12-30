@@ -79,9 +79,11 @@ resource "aws_instance" "app" {
     APP_DIR="/opt/project-v"
     ENV_FILE="$APP_DIR/.env.prod"
     COMPOSE_FILE="$APP_DIR/docker-compose.release.yml"
+    COMPOSE_AWS_FILE="$APP_DIR/docker-compose.aws.yml"
     AWS_REGION="${var.aws_region}"
     SSM_PATH="/${var.ssm_parameter_prefix}/"
     S3_BUCKET="${aws_s3_bucket.vault.bucket}"
+    CLOUDWATCH_LOG_GROUP="${aws_cloudwatch_log_group.app.name}"
     RDS_ENDPOINT="${aws_db_instance.postgres.endpoint}"
     DB_USERNAME="${var.db_username}"
     DB_NAME="${var.db_name}"
@@ -179,6 +181,7 @@ resource "aws_instance" "app" {
       --arg oauth_base "$OAUTH_CALLBACK_BASE_URL" \
       --arg s3_bucket "$S3_BUCKET" \
       --arg aws_region "$AWS_REGION" \
+      --arg cloudwatch_log_group "$CLOUDWATCH_LOG_GROUP" \
       --arg kms_key_id "$AWS_KMS_KEY_ID" \
       --arg db_url "$DATABASE_URL" '
       ({
@@ -198,6 +201,7 @@ resource "aws_instance" "app" {
         OAUTH_CALLBACK_BASE_URL: $oauth_base,
         S3_BUCKET: $s3_bucket,
         AWS_REGION: $aws_region,
+        CLOUDWATCH_LOG_GROUP: $cloudwatch_log_group,
         AWS_KMS_KEY_ID: $kms_key_id,
         STORAGE_MODE: "s3",
         DATABASE_SSL: "true",
@@ -218,12 +222,14 @@ resource "aws_instance" "app" {
 
     curl -fsSL "https://raw.githubusercontent.com/$RELEASE_REPO/$RELEASE_REF/docker-compose.release.yml" \
       -o "$COMPOSE_FILE"
-    chown ubuntu:ubuntu "$COMPOSE_FILE"
+    curl -fsSL "https://raw.githubusercontent.com/$RELEASE_REPO/$RELEASE_REF/docker-compose.aws.yml" \
+      -o "$COMPOSE_AWS_FILE"
+    chown ubuntu:ubuntu "$COMPOSE_FILE" "$COMPOSE_AWS_FILE"
 
     cd "$APP_DIR"
     echo "[sync-and-up] Pulling containers and starting Project V..."
-    docker compose -f docker-compose.release.yml --env-file .env.prod pull
-    docker compose -f docker-compose.release.yml --env-file .env.prod up -d --remove-orphans
+    docker compose -f docker-compose.release.yml -f docker-compose.aws.yml --env-file .env.prod pull
+    docker compose -f docker-compose.release.yml -f docker-compose.aws.yml --env-file .env.prod up -d --remove-orphans
     echo "[sync-and-up] Stack is up (IMAGE_TAG=$IMAGE_TAG)."
     SYNC_SCRIPT_EOF
 
