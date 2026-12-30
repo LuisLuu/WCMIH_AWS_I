@@ -16,17 +16,42 @@ export function SessionProvider({ children }) {
   const [sessionError, setSessionError] = useState('');
 
   const hydrateSeqRef = useRef(0);
+  const userNavigatedRef = useRef(false);
+  const activeSessionIdRef = useRef(null);
+  const sessionsRef = useRef([]);
 
-  const selectSession = useCallback(async (sessionId) => {
-    if (!sessionId) {
-      setActiveSessionId(null);
-      setMessages([]);
-      setPendingApproval(null);
-      return;
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
+  const selectSession = useCallback(async (sessionId, { fromInitialHydrate = false } = {}) => {
+    if (!fromInitialHydrate) {
+      userNavigatedRef.current = true;
     }
 
     const seq = ++hydrateSeqRef.current;
+
+    if (!sessionId) {
+      activeSessionIdRef.current = null;
+      setActiveSessionId(null);
+      setMessages([]);
+      setPendingApproval(null);
+      setLoadingThread(false);
+      setSessionError('');
+      return;
+    }
+
+    const isSwitchingThread = activeSessionIdRef.current !== sessionId;
+    activeSessionIdRef.current = sessionId;
     setActiveSessionId(sessionId);
+    if (isSwitchingThread) {
+      setMessages([]);
+      setPendingApproval(null);
+    }
     setLoadingThread(true);
     setSessionError('');
 
@@ -52,6 +77,7 @@ export function SessionProvider({ children }) {
     try {
       const data = await apiRequest('/api/sessions');
       const list = Array.isArray(data.sessions) ? data.sessions : [];
+      sessionsRef.current = list;
       setSessions(list);
       return list;
     } catch (err) {
@@ -61,12 +87,22 @@ export function SessionProvider({ children }) {
   }, [user]);
 
   useEffect(() => {
+    userNavigatedRef.current = false;
+
     if (!user) {
-      sessionStorage.removeItem('pv_active_session_id');
+      hydrateSeqRef.current += 1;
+      try {
+        sessionStorage.removeItem('pv_active_session_id');
+      } catch {
+        // ignore storage errors
+      }
+      sessionsRef.current = [];
+      activeSessionIdRef.current = null;
       setSessions([]);
       setActiveSessionId(null);
       setMessages([]);
       setPendingApproval(null);
+      setLoadingThread(false);
       setSessionError('');
       return;
     }
@@ -79,14 +115,29 @@ export function SessionProvider({ children }) {
       .then(async (data) => {
         if (cancelled) return;
         const list = Array.isArray(data.sessions) ? data.sessions : [];
+        sessionsRef.current = list;
         setSessions(list);
 
+        if (userNavigatedRef.current) {
+          return;
+        }
+
         if (list.length > 0) {
-          const savedId = sessionStorage.getItem('pv_active_session_id');
+          let savedId = null;
+          try {
+            savedId = sessionStorage.getItem('pv_active_session_id');
+          } catch {
+            savedId = null;
+          }
           const target = list.find((s) => s.id === savedId) || list[0];
-          await selectSession(target.id);
+          await selectSession(target.id, { fromInitialHydrate: true });
         } else {
-          sessionStorage.removeItem('pv_active_session_id');
+          try {
+            sessionStorage.removeItem('pv_active_session_id');
+          } catch {
+            // ignore storage errors
+          }
+          activeSessionIdRef.current = null;
           setActiveSessionId(null);
           setMessages([]);
           setPendingApproval(null);
@@ -105,53 +156,112 @@ export function SessionProvider({ children }) {
   }, [user, selectSession]);
 
   useEffect(() => {
-    if (activeSessionId) {
-      sessionStorage.setItem('pv_active_session_id', activeSessionId);
+    try {
+      if (activeSessionId) {
+        sessionStorage.setItem('pv_active_session_id', activeSessionId);
+      } else {
+        sessionStorage.removeItem('pv_active_session_id');
+      }
+    } catch {
+      // ignore storage errors
     }
   }, [activeSessionId]);
-  
+
   const createSession = useCallback(async () => {
     setSessionError('');
-    const data = await apiRequest('/api/sessions', {
-      method: 'POST',
-      body: { title: 'New Chat' },
-    });
-    const created = data.session;
-    hydrateSeqRef.current += 1;
-    setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-    setActiveSessionId(created.id);
-    setMessages([]);
-    setPendingApproval(null);
-    return created;
+    try {
+      const data = await apiRequest('/api/sessions', {
+        method: 'POST',
+        body: { title: 'New Chat' },
+      });
+      const created = data.session;
+      userNavigatedRef.current = true;
+      hydrateSeqRef.current += 1;
+      activeSessionIdRef.current = created.id;
+      setSessions((prev) => {
+        const next = [created, ...prev.filter((s) => s.id !== created.id)];
+        sessionsRef.current = next;
+        return next;
+      });
+      setActiveSessionId(created.id);
+      setMessages([]);
+      setPendingApproval(null);
+      setLoadingThread(false);
+      return created;
+    } catch (err) {
+      setSessionError(err.message || 'Failed to create session.');
+      throw err;
+    }
+  }, []);
+
+  const renameSession = useCallback(async (sessionId, nextTitle) => {
+    const trimmed = typeof nextTitle === 'string' ? nextTitle.trim() : '';
+    if (!sessionId || !trimmed) return null;
+    setSessionError('');
+    try {
+      const data = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'PATCH',
+        body: { title: trimmed.slice(0, 120) },
+      });
+      const updated = data?.session;
+      setSessions((prev) => {
+        const next = prev.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                title: updated?.title || trimmed.slice(0, 120),
+                updated_at: updated?.updated_at || new Date().toISOString(),
+              }
+            : s
+        );
+        sessionsRef.current = next;
+        return next;
+      });
+      return updated;
+    } catch (err) {
+      setSessionError(err.message || 'Failed to rename session.');
+      throw err;
+    }
   }, []);
 
   const deleteSession = useCallback(
     async (sessionId) => {
       setSessionError('');
-      await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-        method: 'DELETE',
-      });
+      try {
+        await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+          method: 'DELETE',
+        });
 
-      const remaining = sessions.filter((s) => s.id !== sessionId);
-      setSessions(remaining);
+        const remaining = sessionsRef.current.filter((s) => s.id !== sessionId);
+        sessionsRef.current = remaining;
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
 
-      if (activeSessionId === sessionId) {
-        if (remaining.length > 0) {
-          await selectSession(remaining[0].id);
-        } else {
-          hydrateSeqRef.current += 1;
-          setActiveSessionId(null);
-          setMessages([]);
-          setPendingApproval(null);
+        if (activeSessionIdRef.current === sessionId) {
+          if (remaining.length > 0) {
+            await selectSession(remaining[0].id);
+          } else {
+            userNavigatedRef.current = true;
+            hydrateSeqRef.current += 1;
+            activeSessionIdRef.current = null;
+            setActiveSessionId(null);
+            setMessages([]);
+            setPendingApproval(null);
+            setLoadingThread(false);
+          }
         }
+      } catch (err) {
+        setSessionError(err.message || 'Failed to delete session.');
+        throw err;
       }
     },
-    [sessions, activeSessionId, selectSession]
+    [selectSession]
   );
 
   // Used when a draft prompt creates a new session mid-stream without wiping local messages
   const attachSessionId = useCallback(
     (sessionId) => {
+      userNavigatedRef.current = true;
+      activeSessionIdRef.current = sessionId;
       setActiveSessionId(sessionId);
       refreshSessions();
     },
@@ -175,6 +285,7 @@ export function SessionProvider({ children }) {
         sessionError,
         selectSession,
         createSession,
+        renameSession,
         deleteSession,
         refreshSessions,
         attachSessionId,

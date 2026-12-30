@@ -63,6 +63,7 @@ export default function AuthPage() {
     google: false,
     github: false,
   });
+  const [demoAvailable, setDemoAvailable] = useState(() => !import.meta.env.PROD);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -93,6 +94,9 @@ export default function AuthPage() {
           google: Boolean(data?.google),
           github: Boolean(data?.github),
         });
+        if (typeof data?.demo === 'boolean') {
+          setDemoAvailable(data.demo);
+        }
       })
       .catch(() => {
         if (!active || hasAuthError) return;
@@ -141,7 +145,12 @@ export default function AuthPage() {
     try {
       await demoLogin('demo.user@wcmih.local');
     } catch (err) {
-      setError(err.message || 'Demo login failed.');
+      if (err?.status === 403) {
+        setDemoAvailable(false);
+        setError('Demo login is disabled on this server. Please sign in or create an account.');
+      } else {
+        setError(err.message || 'Demo login failed.');
+      }
     } finally {
       setBusy(false);
     }
@@ -246,7 +255,7 @@ export default function AuthPage() {
                       onChange={(e) => setRememberMe(e.target.checked)}
                       className="h-3.5 w-3.5 rounded border-[#D4D2E6] accent-[#6B65C7]"
                     />
-                    Remember for 30 days
+                    Keep me signed in (24h session)
                   </label>
                 </div>
               )}
@@ -307,16 +316,18 @@ export default function AuthPage() {
               )}
             </form>
 
-            <div className="mt-3.5 border-t border-[#F1EFF8] pt-3 text-center">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleDemo}
-                className="w-full cursor-pointer rounded-full border border-[#E5E2F2] bg-[#FAF9FD] py-2 text-xs font-semibold text-[#555975] transition-colors hover:border-[#C5BFEA] hover:bg-[#F3F0FB] hover:text-[#2B2E45] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                Try a Demo
-              </button>
-            </div>
+            {demoAvailable && (
+              <div className="mt-3.5 border-t border-[#F1EFF8] pt-3 text-center">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDemo}
+                  className="w-full cursor-pointer rounded-full border border-[#E5E2F2] bg-[#FAF9FD] py-2 text-xs font-semibold text-[#555975] transition-colors hover:border-[#C5BFEA] hover:bg-[#F3F0FB] hover:text-[#2B2E45] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Try a Demo
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="mt-3 text-center">

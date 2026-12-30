@@ -165,6 +165,8 @@ function AuthenticatedWorkspace({ health }) {
   const [keyValue, setKeyValue] = useState('');
   const [keyMsg, setKeyMsg] = useState('');
   const [keyError, setKeyError] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [confirmRemoveProvider, setConfirmRemoveProvider] = useState(null);
 
   const loadKeys = useCallback(async () => {
     setKeyError('');
@@ -175,8 +177,10 @@ function AuthenticatedWorkspace({ health }) {
       setHasServerFallbackKey(readiness.hasServerFallbackKey);
       setHasAnyConfiguredKey(readiness.hasAnyConfiguredKey);
       setKeyStatusLoaded(true);
+      return true;
     } catch (err) {
       setKeyError(err.message);
+      return false;
     }
   }, []);
 
@@ -185,7 +189,13 @@ function AuthenticatedWorkspace({ health }) {
   }, [loadKeys]);
 
   useEffect(() => {
-    if (activeView === 'keys') loadKeys();
+    if (activeView === 'keys') {
+      loadKeys();
+    } else {
+      setKeyValue('');
+      setKeyMsg('');
+      setConfirmRemoveProvider(null);
+    }
   }, [activeView, loadKeys]);
 
   async function handleQuotaTest() {
@@ -214,7 +224,8 @@ function AuthenticatedWorkspace({ health }) {
 
   async function handleSaveKey(e) {
     e.preventDefault();
-    if (!keyProvider.trim() || !keyValue.trim()) return;
+    if (keyBusy || !keyProvider.trim() || !keyValue.trim()) return;
+    setKeyBusy(true);
     setKeyError('');
     setKeyMsg('');
     try {
@@ -222,30 +233,41 @@ function AuthenticatedWorkspace({ health }) {
         method: 'PUT',
         body: { apiKey: keyValue.trim() },
       });
-      setKeyMsg(`Saved API key for ${keyProvider}.`);
       setKeyValue('');
       setQuickStartDismissed(false);
-      await loadKeys();
+      const loaded = await loadKeys();
+      if (loaded) {
+        setKeyMsg(`Saved API key for ${keyProvider}.`);
+      }
       setKeysRefreshKey((k) => k + 1);
       handleUsageUpdated();
     } catch (err) {
       setKeyError(err.message);
+    } finally {
+      setKeyBusy(false);
     }
   }
 
   async function handleDeleteKey(providerName) {
+    if (keyBusy) return;
+    setKeyBusy(true);
     setKeyError('');
     setKeyMsg('');
     try {
       await apiRequest(`/api/keys/${encodeURIComponent(providerName)}`, {
         method: 'DELETE',
       });
-      setKeyMsg(`Removed key for ${providerName}`);
-      await loadKeys();
+      setConfirmRemoveProvider(null);
+      const loaded = await loadKeys();
+      if (loaded) {
+        setKeyMsg(`Removed key for ${providerName}`);
+      }
       setKeysRefreshKey((k) => k + 1);
       handleUsageUpdated();
     } catch (err) {
       setKeyError(err.message);
+    } finally {
+      setKeyBusy(false);
     }
   }
 
@@ -274,20 +296,23 @@ function AuthenticatedWorkspace({ health }) {
       onRefreshTelemetry={telemetry.refresh}
       keysRefreshKey={keysRefreshKey}
     >
-      {activeView === 'chat' && (
-  <ChatArena
-    progressionStyle={progressionStyle}
-    onChangeProgressionStyle={setProgressionStyle}
-    routingPreference={routingPreference}
-    onUsageUpdated={handleUsageUpdated}
-    onOpenLibrary={handleOpenLibrary}
-    onOpenApiKeys={handleOpenApiKeys}
-    hasAnyConfiguredKey={hasAnyConfiguredKey}
-    keyStatusLoaded={keyStatusLoaded}
-    quickStartDismissed={quickStartDismissed}
-    onDismissQuickStart={() => setQuickStartDismissed(true)}
-  />
-)}
+      <div
+        className={activeView === 'chat' ? 'h-full w-full' : 'hidden'}
+        aria-hidden={activeView !== 'chat'}
+      >
+        <ChatArena
+          progressionStyle={progressionStyle}
+          onChangeProgressionStyle={setProgressionStyle}
+          routingPreference={routingPreference}
+          onUsageUpdated={handleUsageUpdated}
+          onOpenLibrary={handleOpenLibrary}
+          onOpenApiKeys={handleOpenApiKeys}
+          hasAnyConfiguredKey={hasAnyConfiguredKey}
+          keyStatusLoaded={keyStatusLoaded}
+          quickStartDismissed={quickStartDismissed}
+          onDismissQuickStart={() => setQuickStartDismissed(true)}
+        />
+      </div>
 
       {activeView === 'customize' && (
       <div className="h-full overflow-y-auto p-6">
@@ -450,9 +475,10 @@ function AuthenticatedWorkspace({ health }) {
               />
               <button
                 type="submit"
-                className="cursor-pointer rounded-full bg-[#3A3E59] px-5 py-2 text-xs font-semibold text-white hover:bg-[#4B5072]"
+                disabled={keyBusy || !keyValue.trim()}
+                className="cursor-pointer rounded-full bg-[#3A3E59] px-5 py-2 text-xs font-semibold text-white hover:bg-[#4B5072] disabled:cursor-not-allowed disabled:opacity-45"
               >
-                Save Key
+                {keyBusy ? 'Saving...' : 'Save Key'}
               </button>
             </form>
 
@@ -487,21 +513,47 @@ function AuthenticatedWorkspace({ health }) {
                 providers.map((item) => {
                   const name =
                     typeof item === 'string' ? item : item.provider || String(item);
+                  const isConfirming = confirmRemoveProvider === name;
                   return (
                     <div
                       key={name}
-                      className="flex items-center justify-between rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3"
                     >
                       <span className="text-sm font-semibold text-[#2B2E45]">
                         {name}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteKey(name)}
-                        className="cursor-pointer rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-3 py-1 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3]"
-                      >
-                        Remove
-                      </button>
+                      {isConfirming ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-medium text-[#8C3641]">
+                            Remove key?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={keyBusy}
+                            onClick={() => setConfirmRemoveProvider(null)}
+                            className="cursor-pointer rounded-full border border-[#DFDCEB] bg-white px-2.5 py-1 text-xs font-semibold text-[#5C607B] hover:bg-[#F3F1FC] disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={keyBusy}
+                            onClick={() => handleDeleteKey(name)}
+                            className="cursor-pointer rounded-full bg-[#C24755] px-3 py-1 text-xs font-semibold text-white hover:bg-[#A93946] disabled:opacity-50"
+                          >
+                            {keyBusy ? 'Removing...' : 'Confirm'}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={keyBusy}
+                          onClick={() => setConfirmRemoveProvider(name)}
+                          className="cursor-pointer rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-3 py-1 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3] disabled:opacity-50"
+                        >
+                          Remove
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -533,7 +585,7 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthPage apiHealth={health} />;
+    return <AuthPage />;
   }
 
   return (

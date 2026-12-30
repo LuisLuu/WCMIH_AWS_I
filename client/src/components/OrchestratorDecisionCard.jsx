@@ -528,16 +528,20 @@ export default function OrchestratorDecisionCard({
                           </span>
                         )}
                         {resultStatus === 'completed' && (
-                          <CheckCircle2
-                            className="h-3.5 w-3.5 shrink-0 text-[#2E7D67] dark:text-[#65D6AD]"
-                            title="Step completed"
-                          />
+                          <span title="Step completed" className="inline-flex">
+                            <CheckCircle2
+                              aria-label="Step completed"
+                              className="h-3.5 w-3.5 shrink-0 text-[#2E7D67]"
+                            />
+                          </span>
                         )}
                         {resultStatus === 'error' && (
-                          <AlertCircle
-                            className="h-3.5 w-3.5 shrink-0 text-[#B84752] dark:text-rose-400"
-                            title="Step failed"
-                          />
+                          <span title="Step failed" className="inline-flex">
+                            <AlertCircle
+                              aria-label="Step failed"
+                              className="h-3.5 w-3.5 shrink-0 text-[#B84752]"
+                            />
+                          </span>
                         )}
                       </div>
                     </li>

@@ -5,6 +5,7 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -15,6 +16,7 @@ import {
   createFileSignature,
   createVaultUploadItem,
   formatFileSize,
+  getFileExtension,
   processVaultUploads,
 } from '../utils/vaultUpload.js';
 
@@ -34,9 +36,15 @@ const STATUS_LABELS = {
   invalid: 'Invalid',
 };
 
-function formatDocumentType(sourceType) {
+export function formatDocumentType(sourceType, fileName = '') {
+  const ext = getFileExtension(String(fileName || ''));
+  if (ext === '.pdf') return 'PDF';
+  if (ext === '.md') return 'Markdown';
+  if (ext === '.txt') return 'Text';
+
   if (!sourceType) return 'Document';
-  const normalized = String(sourceType).toLowerCase();
+  const normalized = String(sourceType).trim().toLowerCase();
+  if (normalized === 'live_upload') return 'Document';
   if (normalized.includes('pdf')) return 'PDF';
   if (normalized.includes('markdown') || normalized === 'md' || normalized === '.md') {
     return 'Markdown';
@@ -55,6 +63,8 @@ export default function KnowledgeVaultPanel() {
   const [vaultBusy, setVaultBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState({ current: 0, total: 0 });
   const [isDragging, setIsDragging] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState(null);
+  const [deletingKey, setDeletingKey] = useState(null);
 
   const fileInputRef = useRef(null);
   const nextIdRef = useRef(1);
@@ -153,9 +163,8 @@ export default function KnowledgeVaultPanel() {
     }
   }
 
-  async function handleUpload(e) {
-    e.preventDefault();
-    const pendingItems = selectedItems.filter((item) => item.status === 'pending');
+  async function runUploadBatch(itemsToProcess) {
+    const pendingItems = itemsToProcess.filter((item) => item.status === 'pending');
     if (vaultBusy || pendingItems.length === 0) return;
 
     setVaultBusy(true);
@@ -164,7 +173,7 @@ export default function KnowledgeVaultPanel() {
     setUploadProgress({ current: 0, total: pendingItems.length });
 
     try {
-      const summary = await processVaultUploads(selectedItems, {
+      const summary = await processVaultUploads(itemsToProcess, {
         uploadFile: (file) => {
           const formData = new FormData();
           formData.append('file', file);
@@ -202,7 +211,7 @@ export default function KnowledgeVaultPanel() {
       if (summary.succeeded > 0) {
         setVaultMsg(summaryText);
         if (summary.failed > 0) {
-          setVaultError('Some files failed to upload. Review the per-file errors below.');
+          setVaultError('Some files failed to upload. You can retry failed files below.');
         }
         await loadDocuments();
       } else {
@@ -214,22 +223,53 @@ export default function KnowledgeVaultPanel() {
     }
   }
 
+  async function handleUpload(e) {
+    e.preventDefault();
+    await runUploadBatch(selectedItems);
+  }
+
+  async function handleRetryItem(itemId) {
+    if (vaultBusy) return;
+    const nextItems = selectedItems.map((item) =>
+      item.id === itemId && item.status === 'error'
+        ? { ...item, status: 'pending', message: '' }
+        : item
+    );
+    setSelectedItems(nextItems);
+    await runUploadBatch(nextItems.filter((item) => item.id === itemId));
+  }
+
+  async function handleRetryFailed() {
+    if (vaultBusy) return;
+    const nextItems = selectedItems.map((item) =>
+      item.status === 'error' ? { ...item, status: 'pending', message: '' } : item
+    );
+    setSelectedItems(nextItems);
+    await runUploadBatch(nextItems);
+  }
+
   async function handleDeleteDoc(docId) {
+    if (deletingKey) return;
+    setDeletingKey(docId);
     setVaultError('');
     setVaultMsg('');
     try {
-      const data = await apiRequest(
+      await apiRequest(
         `/api/vault/documents/${encodeURIComponent(docId)}`,
         { method: 'DELETE' }
       );
+      setConfirmDeleteKey(null);
       setVaultMsg('Removed document from Your Documents.');
       await loadDocuments();
     } catch (err) {
       setVaultError(err.message);
+    } finally {
+      setDeletingKey(null);
     }
   }
 
   const pendingCount = selectedItems.filter((item) => item.status === 'pending').length;
+  const failedCount = selectedItems.filter((item) => item.status === 'error').length;
   const uploadButtonLabel = vaultBusy
     ? `Uploading (${uploadProgress.current}/${uploadProgress.total})...`
     : pendingCount > 1
@@ -332,7 +372,7 @@ export default function KnowledgeVaultPanel() {
 
           {selectedItems.length > 0 && (
             <div className="mt-4 rounded-2xl border border-[#E9E6F4] bg-[#FCFBFE] p-3.5">
-              <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#2B2E45]">
                   Selected Files ({selectedItems.length})
                   {pendingCount > 0 && (
@@ -341,14 +381,27 @@ export default function KnowledgeVaultPanel() {
                     </span>
                   )}
                 </span>
-                <button
-                  type="button"
-                  disabled={vaultBusy}
-                  onClick={handleClearList}
-                  className="cursor-pointer rounded-full border border-[#E5E2F2] bg-white px-2.5 py-1 text-[11px] font-medium text-[#6B708C] hover:border-[#C5BFEA] hover:text-[#2B2E45] disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  Clear list
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {failedCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={vaultBusy}
+                      onClick={handleRetryFailed}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#E8A7AF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#9E3540] hover:bg-[#FFF5F5] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Retry failed ({failedCount})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={vaultBusy}
+                    onClick={handleClearList}
+                    className="cursor-pointer rounded-full border border-[#E5E2F2] bg-white px-2.5 py-1 text-[11px] font-medium text-[#6B708C] hover:border-[#C5BFEA] hover:text-[#2B2E45] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    Clear list
+                  </button>
+                </div>
               </div>
 
               <ul className="space-y-2">
@@ -411,16 +464,31 @@ export default function KnowledgeVaultPanel() {
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={vaultBusy}
-                        onClick={() => handleRemoveItem(item.id)}
-                        title={`Remove ${item.name}`}
-                        aria-label={`Remove ${item.name}`}
-                        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#8C90AA] transition-colors hover:bg-[#FFF0F1] hover:text-[#B84752] disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {item.status === 'error' && (
+                          <button
+                            type="button"
+                            disabled={vaultBusy}
+                            onClick={() => handleRetryItem(item.id)}
+                            title={`Retry ${item.name}`}
+                            aria-label={`Retry ${item.name}`}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#E8A7AF] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#9E3540] hover:bg-[#FFF0F1] disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            Retry
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={vaultBusy}
+                          onClick={() => handleRemoveItem(item.id)}
+                          title={`Remove ${item.name}`}
+                          aria-label={`Remove ${item.name}`}
+                          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#8C90AA] transition-colors hover:bg-[#FFF0F1] hover:text-[#B84752] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
@@ -453,34 +521,64 @@ export default function KnowledgeVaultPanel() {
               </p>
             </div>
           ) : (
-            documents.map((doc) => (
-              <div
-                key={doc.id || doc.file_name}
-                className="flex items-center justify-between rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3"
-              >
-                <div>
-                  <div className="text-sm font-semibold text-[#2B2E45]">
-                    {doc.file_name}
-                  </div>
-                  <div className="text-xs text-[#7D829C]">
-                    {formatDocumentType(doc.source_type)} · Ready to search in chat
-                    {Number(doc.chunk_count) > 0
-                      ? ` (${doc.chunk_count} ${
-                          Number(doc.chunk_count) === 1 ? 'section' : 'sections'
-                        })`
-                      : ''}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteDoc(doc.id || doc.file_name)}
-                  className="flex cursor-pointer items-center gap-1 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-3 py-1 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3]"
+            documents.map((doc) => {
+              const docKey = doc.id || doc.file_name;
+              const isConfirming = confirmDeleteKey === docKey;
+              const isDeleting = deletingKey === docKey;
+              return (
+                <div
+                  key={docKey}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3"
                 >
-                  <Trash2 className="h-3 w-3" />
-                  Delete
-                </button>
-              </div>
-            ))
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold text-[#2B2E45]">
+                      {doc.file_name}
+                    </div>
+                    <div className="text-xs text-[#7D829C]">
+                      {formatDocumentType(doc.source_type, doc.file_name)} · Ready to search in chat
+                      {Number(doc.chunk_count) > 0
+                        ? ` (${doc.chunk_count} ${
+                            Number(doc.chunk_count) === 1 ? 'section' : 'sections'
+                          })`
+                        : ''}
+                    </div>
+                  </div>
+                  {isConfirming ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="text-xs font-medium text-[#8C3641]">
+                        Delete document?
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(deletingKey)}
+                        onClick={() => setConfirmDeleteKey(null)}
+                        className="cursor-pointer rounded-full border border-[#DFDCEB] bg-white px-2.5 py-1 text-xs font-semibold text-[#5C607B] hover:bg-[#F3F1FC] disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(deletingKey)}
+                        onClick={() => handleDeleteDoc(docKey)}
+                        className="cursor-pointer rounded-full bg-[#C24755] px-3 py-1 text-xs font-semibold text-white hover:bg-[#A93946] disabled:opacity-50"
+                      >
+                        {isDeleting ? 'Deleting...' : 'Confirm'}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(deletingKey)}
+                      onClick={() => setConfirmDeleteKey(docKey)}
+                      className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-3 py-1 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3] disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Delete
+                    </button>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
       </div>

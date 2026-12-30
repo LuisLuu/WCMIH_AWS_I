@@ -62,9 +62,10 @@ export async function apiRequest(path, options = {}) {
 
   if (!response.ok) {
     const err = new Error(
-      data?.error || data?.reason || `HTTP ${response.status}`
+      data?.message || data?.error || data?.reason || `HTTP ${response.status}`
     );
     err.status = response.status;
+    err.code = data?.code || data?.error || null;
     err.data = data;
     throw err;
   }

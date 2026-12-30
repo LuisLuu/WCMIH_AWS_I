@@ -1,15 +1,19 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownCircle,
+  Check,
   CheckCircle2,
   Code2,
+  Copy,
   FileText,
   GripVertical,
   KeyRound,
   Layers,
   PanelRightClose,
   PanelRightOpen,
+  Pencil,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -62,6 +66,16 @@ const MANUAL_PROVIDERS = [
   { value: 'groq', label: 'Groq' },
   { value: 'openrouter', label: 'OpenRouter' },
 ];
+
+export const MAX_PROMPT_CHARS = 5000;
+const NEAR_BOTTOM_THRESHOLD_PX = 96;
+
+function formatMessageTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 function formatProviderDisplayName(provider) {
   if (typeof provider !== 'string') return '';
@@ -544,15 +558,28 @@ export default function ChatArena({
   const [retryPrompt, setRetryPrompt] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [approvalQuotaBlocked, setApprovalQuotaBlocked] = useState(null);
+  const [copiedMessageId, setCopiedMessageId] = useState(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const activeRef = useRef(null);
+  const activeSessionIdRef = useRef(activeSessionId);
+  const prevSessionIdRef = useRef(activeSessionId);
+  const draftsBySessionRef = useRef({});
   const hydratedSessionRef = useRef(null);
   const lastPromptRef = useRef('');
+  const feedScrollRef = useRef(null);
+  const isNearBottomRef = useRef(true);
   const scrollEndRef = useRef(null);
+  const textareaRef = useRef(null);
+  const copyTimerRef = useRef(null);
   const approvalCardRef = useRef(null);
   const splitContainerRef = useRef(null);
   const draggingRef = useRef(false);
   const hasPendingApproval = Boolean(pendingApproval);
+
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -570,15 +597,32 @@ export default function ChatArena({
   }, []);
 
   useEffect(() => {
+    const prevKey = prevSessionIdRef.current || '__draft__';
+    const nextKey = activeSessionId || '__draft__';
+    if (prevKey !== nextKey) {
+      draftsBySessionRef.current[prevKey] = prompt;
+      prevSessionIdRef.current = activeSessionId;
+      // Preserve draft when a newly started stream attaches its freshly created sessionId
+      if (activeRef.current && activeRef.current.sessionId === activeSessionId) {
+        draftsBySessionRef.current[nextKey] = '';
+      } else {
+        setPrompt(draftsBySessionRef.current[nextKey] || '');
+      }
+    }
+
     if (activeRef.current && activeRef.current.sessionId === activeSessionId) {
       hydratedSessionRef.current = activeSessionId;
       return;
     }
     if (activeRef.current) {
-      activeRef.current.controller.abort();
+      const staleTask = activeRef.current;
       activeRef.current = null;
+      staleTask.stopRequested = true;
+      staleTask.controller.abort();
     }
     hydratedSessionRef.current = null;
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
     setStreamingText('');
     setStreamingDecision(null);
     setStreamingFailovers([]);
@@ -619,13 +663,23 @@ export default function ChatArena({
   }, [activeSessionId, pendingApproval?.actionId]);
 
   useEffect(() => {
-    if (!hasPendingApproval) {
-      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 34), 144);
+    el.style.height = `${nextHeight}px`;
+  }, [prompt]);
+
+  useEffect(() => {
+    if (!hasPendingApproval && isNearBottomRef.current) {
+      scrollEndRef.current?.scrollIntoView({
+        behavior: streamingText ? 'auto' : 'smooth',
+      });
     }
   }, [messages, streamingText, streamingDecision, streamingFailovers, hasPendingApproval]);
 
   useEffect(() => {
-    if (hasPendingApproval) {
+    if (hasPendingApproval && isNearBottomRef.current) {
       approvalCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [hasPendingApproval, pendingApproval?.actionId]);
@@ -633,7 +687,20 @@ export default function ChatArena({
   useEffect(() => {
     return () => {
       activeRef.current?.controller.abort();
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
     };
+  }, []);
+
+  useEffect(() => {
+    function handleGlobalEscape(e) {
+      if (e.key === 'Escape' && activeRef.current && !activeRef.current.stopRequested) {
+        stopStream();
+      }
+    }
+    window.addEventListener('keydown', handleGlobalEscape);
+    return () => window.removeEventListener('keydown', handleGlobalEscape);
   }, []);
 
   useEffect(() => {
@@ -689,7 +756,52 @@ export default function ChatArena({
     return '';
   }
 
+  function handleFeedScroll(e) {
+    const el = e.currentTarget;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= NEAR_BOTTOM_THRESHOLD_PX;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom);
+  }
+
+  function scrollToBottom() {
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  async function handleCopyMessage(messageId, text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMessageId(messageId);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedMessageId(null);
+      }, 1600);
+    } catch {
+      // Clipboard API unavailable in restricted contexts
+    }
+  }
+
+  function handleReusePrompt(text) {
+    if (busy || pendingApproval || typeof text !== 'string') return;
+    const next = text.slice(0, MAX_PROMPT_CHARS);
+    setPrompt(next);
+    const key = activeSessionIdRef.current || '__draft__';
+    draftsBySessionRef.current[key] = next;
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }
+
   async function reconcileSessionFromServer(targetSessionId) {
+    const isCurrentTarget = () =>
+      !targetSessionId || activeSessionIdRef.current === targetSessionId;
+
     if (!targetSessionId) {
       setPendingApproval(null);
       setStatus('idle');
@@ -699,39 +811,58 @@ export default function ChatArena({
       const hydrated = await apiRequest(
         `/api/sessions/${encodeURIComponent(targetSessionId)}`
       );
-      if (Array.isArray(hydrated?.messages)) {
-        setMessages(hydrated.messages);
+      if (isCurrentTarget()) {
+        if (Array.isArray(hydrated?.messages)) {
+          setMessages(hydrated.messages);
+        }
+        const nextPending = hydrated?.pendingApproval || null;
+        setPendingApproval(nextPending);
+        setStatus(nextPending ? 'awaiting_approval' : 'idle');
       }
-      const nextPending = hydrated?.pendingApproval || null;
-      setPendingApproval(nextPending);
-      setStatus(nextPending ? 'awaiting_approval' : 'idle');
       await refreshSessions();
       return hydrated;
     } catch {
-      setPendingApproval(null);
-      setStatus('idle');
+      if (isCurrentTarget()) {
+        setPendingApproval(null);
+        setStatus('idle');
+      }
       await refreshSessions();
       return null;
     }
   }
 
-  async function startStream(overridePrompt) {
+  async function startStream(overridePrompt, { skipDuplicateOptimistic = false } = {}) {
     const text = (overridePrompt ?? prompt).trim();
     if (!text || activeRef.current || pendingApproval || needsApiKey) return;
+
+    if (text.length > MAX_PROMPT_CHARS) {
+      setError(
+        `Your message is ${text.length.toLocaleString()} characters (maximum ${MAX_PROMPT_CHARS.toLocaleString()}). Please shorten it before sending.`
+      );
+      return;
+    }
 
     lastPromptRef.current = text;
     const turnId = `turn-${Date.now()}`;
     const turnStartedAt = performance.now();
+    const initialSessionId = activeSessionIdRef.current || null;
 
     const task = {
       controller: new AbortController(),
       streamId: null,
-      sessionId: activeSessionId || null,
+      sessionId: initialSessionId,
       stopRequested: false,
     };
 
+    const isStillActive = () => activeRef.current === task;
+
     activeRef.current = task;
-    setPrompt('');
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (overridePrompt === undefined) {
+      setPrompt('');
+      draftsBySessionRef.current[initialSessionId || '__draft__'] = '';
+    }
     setError('');
     setRetryPrompt('');
     setStreamingText('');
@@ -768,14 +899,33 @@ export default function ChatArena({
       },
     ]);
 
+    const optimisticId = `local-user-${Date.now()}`;
     const optimisticUserMsg = {
-      id: `local-user-${Date.now()}`,
+      id: optimisticId,
       role: 'user',
       content: text,
       created_at: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimisticUserMsg]);
 
+    let insertedOptimistic = false;
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (
+        skipDuplicateOptimistic &&
+        last &&
+        last.role === 'user' &&
+        typeof last.content === 'string' &&
+        last.content.trim() === text
+      ) {
+        return prev;
+      }
+      insertedOptimistic = true;
+      return [...prev, optimisticUserMsg];
+    });
+
+    let persistedOnServer = false;
+    let committedStreamText = '';
+    let attemptStreamText = '';
     let accumulated = '';
     let assistantAgent = 'specialist';
     let liveOrchestratorDecision = null;
@@ -784,10 +934,42 @@ export default function ChatArena({
     const liveModelSpans = [];
     const liveFailovers = [];
 
+    const flushInterruptedStream = (interruptedReason) => {
+      const partial = accumulated.trim();
+      setStreamingText('');
+      setStreamingDecision(null);
+      setStreamingFailovers([]);
+      if (partial) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `local-partial-${Date.now()}`,
+            role: 'assistant',
+            content: accumulated,
+            agent: assistantAgent,
+            metadata: {
+              partial: true,
+              interruptedReason,
+              ...(liveOrchestratorDecision
+                ? { orchestratorDecision: liveOrchestratorDecision }
+                : {}),
+              ...(liveFailovers.length > 0 ? { failovers: [...liveFailovers] } : {}),
+              ...(Array.isArray(liveSources) && liveSources.length > 0
+                ? { sources: liveSources }
+                : {}),
+            },
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      } else if (!persistedOnServer && insertedOptimistic) {
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      }
+    };
+
     try {
       const response = await streamChat({
         prompt: text,
-        sessionId: activeSessionId || undefined,
+        sessionId: initialSessionId || undefined,
         preferredProvider:
           routingMode === 'manual' ? preferredProvider : undefined,
         routingPreference,
@@ -810,13 +992,15 @@ export default function ChatArena({
           onUsageUpdated?.();
         }
         if (response.status === 409 && errCode === 'PENDING_APPROVAL_EXISTS') {
-          await reconcileSessionFromServer(activeSessionId);
+          await reconcileSessionFromServer(initialSessionId);
         }
         const err = new Error(message);
         err.status = response.status;
         err.code = errCode;
         throw err;
       }
+
+      persistedOnServer = true;
 
       if (!response.body) {
         throw new Error('Streaming is unsupported in this browser.');
@@ -829,6 +1013,7 @@ export default function ChatArena({
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!isStillActive()) return;
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
@@ -838,6 +1023,7 @@ export default function ChatArena({
         buffer = frames.pop() || '';
 
         for (const frame of frames) {
+          if (!isStillActive()) return;
           if (!frame.trim() || frame.startsWith(':')) continue;
 
           const event = frame.match(/^event:\s*(.+)$/m)?.[1]?.trim();
@@ -855,7 +1041,7 @@ export default function ChatArena({
             task.streamId = data.streamId;
             if (data.sessionId) {
               task.sessionId = data.sessionId;
-              if (data.sessionId !== activeSessionId) {
+              if (data.sessionId !== activeSessionIdRef.current) {
                 attachSessionId(data.sessionId);
               }
             }
@@ -895,6 +1081,11 @@ export default function ChatArena({
           }
 
           if (event === 'model_span') {
+            if (attemptStreamText) {
+              committedStreamText += attemptStreamText;
+              attemptStreamText = '';
+              accumulated = committedStreamText;
+            }
             if (data && typeof data === 'object') {
               liveModelSpans.push(data);
             }
@@ -911,9 +1102,9 @@ export default function ChatArena({
           }
 
           if (event === 'failover') {
-            accumulated = '';
-            assistantAgent = 'specialist';
-            setStreamingText('');
+            attemptStreamText = '';
+            accumulated = committedStreamText;
+            setStreamingText(accumulated);
             const failoverRecord = {
               fromProvider: data?.fromProvider || data?.failedProvider || data?.provider || null,
               toProvider: data?.toProvider || null,
@@ -953,7 +1144,8 @@ export default function ChatArena({
           }
 
           if (event === 'token') {
-            accumulated += data.content || '';
+            attemptStreamText += data.content || '';
+            accumulated = committedStreamText + attemptStreamText;
             if (data.agent) assistantAgent = data.agent;
             setStreamingText(accumulated);
           }
@@ -961,6 +1153,7 @@ export default function ChatArena({
           if (event === 'approval_required') {
             const enrichedApproval = {
               ...data,
+              createdAt: data.createdAt || new Date().toISOString(),
               rationale: data.rationale ?? liveOrchestratorDecision?.rationale ?? null,
               subtasks:
                 Array.isArray(data.subtasks) && data.subtasks.length > 0
@@ -989,6 +1182,9 @@ export default function ChatArena({
 
           if (event === 'done') {
             terminalEvent = true;
+            if (Array.isArray(data?.subtaskResults) && data.subtaskResults.length > 0) {
+              liveSubtaskResults = data.subtaskResults;
+            }
             const totalLatencyMs = Math.round(performance.now() - turnStartedAt);
             if (data.status === 'awaiting_approval') {
               setStatus('awaiting_approval');
@@ -1065,8 +1261,8 @@ export default function ChatArena({
                     created_at: new Date().toISOString(),
                   },
                 ]);
-                setStreamingText('');
               }
+              setStreamingText('');
               setStreamingDecision(null);
               setStreamingFailovers([]);
               refreshSessions();
@@ -1076,9 +1272,8 @@ export default function ChatArena({
 
           if (event === 'cancelled') {
             terminalEvent = true;
+            flushInterruptedStream('stopped');
             setStatus('cancelled');
-            setStreamingDecision(null);
-            setStreamingFailovers([]);
             updateTurn(turnId, (turn) => ({
               ...turn,
               status: 'cancelled',
@@ -1089,9 +1284,8 @@ export default function ChatArena({
 
           if (event === 'error') {
             terminalEvent = true;
+            flushInterruptedStream('error');
             setStatus('error');
-            setStreamingDecision(null);
-            setStreamingFailovers([]);
             const rawMsg = data.message || data.code || 'Stream failed.';
             const isBusy = isProviderUnavailableError({
               code: data.code,
@@ -1100,7 +1294,7 @@ export default function ChatArena({
             });
             const msg = isBusy ? PROVIDER_BUSY_NOTICE : rawMsg;
             setError(msg);
-            if (isBusy || data.retryable) {
+            if (isBusy || data.retryable !== false) {
               setRetryPrompt(text);
             }
             if (
@@ -1128,10 +1322,11 @@ export default function ChatArena({
         }
       }
 
+      if (!isStillActive()) return;
+
       if (!terminalEvent) {
-        setStreamingDecision(null);
-        setStreamingFailovers([]);
         if (task.stopRequested) {
+          flushInterruptedStream('stopped');
           setStatus('cancelled');
           updateTurn(turnId, (turn) => ({
             ...turn,
@@ -1140,8 +1335,10 @@ export default function ChatArena({
             totalLatencyMs: Math.round(performance.now() - turnStartedAt),
           }));
         } else {
+          flushInterruptedStream('error');
           setStatus('error');
           setError('Stream closed unexpectedly.');
+          setRetryPrompt(text);
           updateTurn(turnId, (turn) => ({
             ...turn,
             status: 'error',
@@ -1151,9 +1348,10 @@ export default function ChatArena({
         }
       }
     } catch (err) {
-      setStreamingDecision(null);
-      setStreamingFailovers([]);
+      if (!isStillActive()) return;
+
       if (task.stopRequested || err.name === 'AbortError') {
+        flushInterruptedStream('stopped');
         setStatus('cancelled');
         updateTurn(turnId, (turn) => ({
           ...turn,
@@ -1162,6 +1360,7 @@ export default function ChatArena({
           totalLatencyMs: Math.round(performance.now() - turnStartedAt),
         }));
       } else {
+        flushInterruptedStream('error');
         setStatus('error');
         const isBusy = isProviderUnavailableError({
           code: err.code,
@@ -1169,8 +1368,10 @@ export default function ChatArena({
           message: err.message,
         });
         setError(isBusy ? PROVIDER_BUSY_NOTICE : err.message || 'Failed to send prompt.');
-        if (isBusy) {
+        if (err.status !== 400 && err.status !== 401 && err.status !== 403) {
           setRetryPrompt(text);
+        } else if (!persistedOnServer) {
+          setPrompt(text);
         }
         updateTurn(turnId, (turn) => ({
           ...turn,
@@ -1204,15 +1405,17 @@ export default function ChatArena({
 
     try {
       if (task.streamId) {
-        await fetch(`${API_URL}/api/chat/stream/${task.streamId}/cancel`, {
+        const res = await fetch(`${API_URL}/api/chat/stream/${task.streamId}/cancel`, {
           method: 'POST',
           credentials: 'include',
           signal: AbortSignal.timeout(5000),
         });
-        return;
+        if (res.ok) {
+          return;
+        }
       }
-    } catch (err) {
-      setError(`Cancel failed: ${err.message}`);
+    } catch {
+      // Fall through to local AbortController cancellation so UI never stalls in 'stopping'
     }
     task.controller.abort();
   }
@@ -1220,6 +1423,14 @@ export default function ChatArena({
   async function handleApprovalDecision(decision) {
     if (!pendingApproval?.actionId || decisionBusy) return;
     const resolvedApproval = pendingApproval;
+    const decisionSessionId =
+      resolvedApproval?.sessionId ||
+      resolvedApproval?.threadId ||
+      activeSessionIdRef.current ||
+      null;
+    const isSameSession = () =>
+      !decisionSessionId || activeSessionIdRef.current === decisionSessionId;
+
     setDecisionBusy(true);
     setError('');
     setRetryPrompt('');
@@ -1230,9 +1441,19 @@ export default function ChatArena({
         `/api/chat/actions/${encodeURIComponent(resolvedApproval.actionId)}/decide`,
         {
           method: 'POST',
-          body: { decision },
+          body: {
+            decision,
+            ...(routingMode === 'manual' ? { preferredProvider } : {}),
+          },
         }
       );
+
+      onUsageUpdated?.();
+
+      if (!isSameSession()) {
+        await refreshSessions();
+        return;
+      }
 
       setPendingApproval(null);
       setStatus(decision === 'REJECT' ? 'cancelled' : data.status || 'completed');
@@ -1363,9 +1584,13 @@ export default function ChatArena({
         },
       ]);
 
-      onUsageUpdated?.();
       await refreshSessions();
     } catch (err) {
+      if (!isSameSession()) {
+        await refreshSessions();
+        return;
+      }
+
       const isDailyQuotaExceeded =
         err.status === 429 &&
         (err.data?.error === 'DAILY_QUOTA_EXCEEDED' ||
@@ -1400,9 +1625,11 @@ export default function ChatArena({
         });
         onUsageUpdated?.();
       } else if (err.status === 409) {
-        const targetSessionId = resolvedApproval?.sessionId || activeSessionId;
+        const targetSessionId = decisionSessionId || activeSessionIdRef.current;
         await reconcileSessionFromServer(targetSessionId);
-        setError('That approval request was no longer active. Your conversation has been refreshed.');
+        if (isSameSession()) {
+          setError('That approval request was no longer active. Your conversation has been refreshed.');
+        }
       } else if (
         err.data?.actionResolved === true ||
         isProviderUnavailableError({
@@ -1411,7 +1638,7 @@ export default function ChatArena({
           message: err.data?.message || err.message,
         })
       ) {
-        const targetSessionId = resolvedApproval?.sessionId || activeSessionId;
+        const targetSessionId = decisionSessionId || activeSessionIdRef.current;
         const isBusy = isProviderUnavailableError({
           code: err.data?.code || err.data?.error,
           status: err.status,
@@ -1422,14 +1649,20 @@ export default function ChatArena({
           : err.data?.message ||
             'Could not complete this request. Please try sending your message again.';
 
-        setPendingApproval(null);
-        setStatus('idle');
-        await reconcileSessionFromServer(targetSessionId);
+        if (err.data?.actionResolved === true) {
+          setPendingApproval(null);
+          setStatus('idle');
+        }
+        const hydrated = await reconcileSessionFromServer(targetSessionId);
+        if (!isSameSession()) return;
         setError(displayMsg);
 
-        const promptToRetry = getRetryPrompt(resolvedApproval?.prompt);
-        if (promptToRetry) {
-          setRetryPrompt(promptToRetry);
+        const stillPending = Boolean(hydrated?.pendingApproval);
+        if (!stillPending) {
+          const promptToRetry = getRetryPrompt(resolvedApproval?.prompt);
+          if (promptToRetry) {
+            setRetryPrompt(promptToRetry);
+          }
         }
 
         setTurnTraces((prev) => {
@@ -1439,7 +1672,7 @@ export default function ChatArena({
             ...prev.slice(0, -1),
             {
               ...last,
-              status: 'error',
+              status: stillPending ? 'awaiting_approval' : 'error',
               entries: [
                 ...last.entries,
                 {
@@ -1461,6 +1694,9 @@ export default function ChatArena({
   }
 
   function handleKeyDown(e) {
+    if (e.nativeEvent?.isComposing || e.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       startStream();
@@ -1565,12 +1801,14 @@ export default function ChatArena({
       )}
 
       <div
-        className={`flex w-full min-w-0 items-end gap-2 rounded-full border bg-white px-2.5 py-2 shadow-xs transition-colors sm:px-3 ${
+        className={`flex w-full min-w-0 items-end gap-2 rounded-3xl border bg-white px-2.5 py-2 shadow-xs transition-colors sm:px-3 ${
           needsApiKey
             ? 'border-[#E6E2F2] bg-[#FAF9FD]'
             : pendingApproval
               ? 'border-[#F1CD86] bg-[#FFFDF8]'
-              : 'border-[#DCD7EE] focus-within:border-[#7B74D6]'
+              : prompt.length > MAX_PROMPT_CHARS
+                ? 'border-[#D95360]'
+                : 'border-[#DCD7EE] focus-within:border-[#7B74D6]'
         }`}
       >
         <button
@@ -1584,11 +1822,18 @@ export default function ChatArena({
         </button>
 
         <textarea
+          ref={textareaRef}
           rows={1}
+          maxLength={MAX_PROMPT_CHARS}
           value={prompt}
           disabled={busy || Boolean(pendingApproval) || needsApiKey}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setPrompt(val);
+            draftsBySessionRef.current[activeSessionIdRef.current || '__draft__'] = val;
+          }}
           onKeyDown={handleKeyDown}
+          aria-label="Message prompt"
           placeholder={
             needsApiKey
               ? 'Add an API key in API Keys to start chatting...'
@@ -1596,23 +1841,30 @@ export default function ChatArena({
                 ? 'Choose an option on the approval card above to continue...'
                 : 'Ask Project V anything... (Enter to send, Shift+Enter for new line)'
           }
-          className="max-h-28 min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
+          className="max-h-36 min-h-[34px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1.5 text-sm leading-relaxed text-[#2B2E45] placeholder:text-[#A3A7BE] focus:outline-none disabled:cursor-not-allowed"
         />
 
         {busy ? (
           <button
             type="button"
             onClick={stopStream}
+            aria-label="Stop streaming"
             className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#C24755] text-white transition-colors hover:bg-[#A93946]"
-            title="Stop streaming"
+            title="Stop streaming (Esc)"
           >
             <Square className="h-3.5 w-3.5 fill-current" />
           </button>
         ) : (
           <button
             type="button"
-            disabled={!prompt.trim() || Boolean(pendingApproval) || needsApiKey}
+            disabled={
+              !prompt.trim() ||
+              prompt.length > MAX_PROMPT_CHARS ||
+              Boolean(pendingApproval) ||
+              needsApiKey
+            }
             onClick={() => startStream()}
+            aria-label="Send prompt"
             className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#9B7CE3] text-white transition-all hover:bg-[#8260D6] disabled:cursor-not-allowed disabled:opacity-40"
             title={needsApiKey ? 'Add an API key to send prompts' : 'Send prompt'}
           >
@@ -1620,6 +1872,18 @@ export default function ChatArena({
           </button>
         )}
       </div>
+
+      {prompt.length >= 4000 && (
+        <div
+          className={`mt-1 px-2 text-right font-mono text-[10px] ${
+            prompt.length >= MAX_PROMPT_CHARS
+              ? 'font-semibold text-[#B84752]'
+              : 'text-[#7D829C]'
+          }`}
+        >
+          {prompt.length.toLocaleString()} / {MAX_PROMPT_CHARS.toLocaleString()}
+        </div>
+      )}
     </div>
   );
 
@@ -1691,7 +1955,7 @@ export default function ChatArena({
                     const nextPrompt = retryPrompt;
                     setRetryPrompt('');
                     setError('');
-                    startStream(nextPrompt);
+                    startStream(nextPrompt, { skipDuplicateOptimistic: true });
                   }}
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#E8A7AF] bg-white px-3 py-1 text-[11px] font-semibold text-[#9E3540] transition-colors hover:bg-[#FDECEF]"
                 >
@@ -1735,7 +1999,11 @@ export default function ChatArena({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
+        <div
+          ref={feedScrollRef}
+          onScroll={handleFeedScroll}
+          className="relative flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-5"
+        >
           <div className="mx-auto flex w-full min-w-0 max-w-2xl flex-col gap-4">
             {sessionError && (
               <div className="rounded-2xl border border-[#F5C6CB] bg-[#FFF5F5] px-4 py-3 text-xs font-medium text-[#B84752]">
@@ -1749,15 +2017,28 @@ export default function ChatArena({
               </div>
             ) : (
               <>
-                {messages.map((msg) => {
+                {messages.map((msg, msgIdx) => {
                   const isUser = msg.role === 'user';
                   const isSystem = msg.role === 'system';
+                  const msgKey = msg.id || `msg-${msgIdx}`;
+                  const msgTime = formatMessageTime(msg.created_at || msg.createdAt);
+                  const isCopied = copiedMessageId === msgKey;
+                  const isLastAssistant =
+                    !isUser &&
+                    !isSystem &&
+                    !messages.slice(msgIdx + 1).some((m) => m.role === 'assistant');
+                  const precedingUserPrompt = isLastAssistant
+                    ? [...messages.slice(0, msgIdx)]
+                        .reverse()
+                        .find((m) => m.role === 'user' && typeof m.content === 'string' && m.content.trim())
+                        ?.content
+                    : null;
 
                   if (isSystem) {
                     const sysDecision = extractMessageDecision(msg);
                     const sysSubtaskResults = extractMessageSubtaskResults(msg);
                     return (
-                      <div key={msg.id} className="flex w-full min-w-0 flex-col items-center gap-2">
+                      <div key={msgKey} className="flex w-full min-w-0 flex-col items-center gap-2">
                         {sysDecision && (
                           <div className="w-full max-w-full sm:max-w-[88%]">
                             <OrchestratorDecisionCard
@@ -1783,9 +2064,43 @@ export default function ChatArena({
 
                   if (isUser) {
                     return (
-                      <div key={msg.id} className="flex justify-end">
+                      <div key={msgKey} className="group flex flex-col items-end gap-1">
                         <div className="max-w-[92%] min-w-0 rounded-2xl rounded-br-md bg-[#3A3E59] px-4 py-3 text-sm leading-relaxed text-white shadow-xs sm:max-w-[88%]">
                           <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                        </div>
+                        <div className="flex items-center gap-2 px-1 text-[10px] text-[#8E92AB]">
+                          {msgTime && <span>{msgTime}</span>}
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(msgKey, msg.content)}
+                            title="Copy message"
+                            aria-label="Copy user message"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[#7C809C] opacity-70 transition-opacity hover:bg-[#EFEBF7] hover:text-[#2B2E45] group-hover:opacity-100"
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#2E7D67]" />
+                                <span className="text-[#2E7D67]">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                          {!busy && !pendingApproval && (
+                            <button
+                              type="button"
+                              onClick={() => handleReusePrompt(msg.content)}
+                              title="Edit and send again"
+                              aria-label="Edit message in composer"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[#7C809C] opacity-70 transition-opacity hover:bg-[#EFEBF7] hover:text-[#2B2E45] group-hover:opacity-100"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1795,9 +2110,10 @@ export default function ChatArena({
                   const msgSubtaskResults = extractMessageSubtaskResults(msg);
                   const msgFailovers = extractMessageFailovers(msg);
                   const msgSources = extractMessageSources(msg);
+                  const isPartial = Boolean(msg.metadata?.partial);
 
                   return (
-                    <div key={msg.id} className="flex justify-start">
+                    <div key={msgKey} className="group flex justify-start">
                       <div
                         className={`flex min-w-0 max-w-[96%] flex-col items-start gap-1.5 sm:max-w-[88%] ${
                           msgDecision ? 'w-full' : ''
@@ -1831,7 +2147,7 @@ export default function ChatArena({
                           </div>
                         )}
                         <div className="max-w-full min-w-0 rounded-2xl rounded-bl-md border border-[#E9E6F4] bg-white px-4 py-3 text-sm leading-relaxed text-[#2F3349] shadow-xs">
-                          <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
+                          <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#6469A6]">
                             <span className="rounded-md bg-[#F3F1FC] px-2 py-0.5">
                               {formatSpecialistLabel(msg.agent || 'specialist')}
                             </span>
@@ -1840,19 +2156,60 @@ export default function ChatArena({
                                 {formatDecisionLabel(msg.metadata.decision)}
                               </span>
                             )}
+                            {isPartial && (
+                              <span className="rounded-md border border-[#F1CD86] bg-[#FFF8E6] px-2 py-0.5 text-[10px] font-semibold text-[#8A5F16]">
+                                {msg.metadata?.interruptedReason === 'stopped'
+                                  ? 'Stopped early'
+                                  : 'Partial reply'}
+                              </span>
+                            )}
                           </div>
                           <MarkdownMessage content={msg.content} />
                           {msgSources.length > 0 && <SourcesFooter sources={msgSources} />}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 px-1 text-[10px] text-[#8E92AB]">
+                          {msgTime && <span>{msgTime}</span>}
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(msgKey, msg.content)}
+                            title="Copy response"
+                            aria-label="Copy assistant response"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[#7C809C] transition-colors hover:bg-[#EFEBF7] hover:text-[#2B2E45]"
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#2E7D67]" />
+                                <span className="font-semibold text-[#2E7D67]">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                          {isLastAssistant && precedingUserPrompt && !busy && !pendingApproval && !needsApiKey && (
+                            <button
+                              type="button"
+                              onClick={() => startStream(precedingUserPrompt)}
+                              title="Regenerate response"
+                              aria-label="Regenerate response"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[#7C809C] transition-colors hover:bg-[#EFEBF7] hover:text-[#2B2E45]"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Regenerate</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
                   );
                 })}
 
-                {(streamingText ||
+                {(busy ||
                   (streamingDecision && !pendingApproval) ||
-                  streamingFailovers.length > 0 ||
-                  busy) && (
+                  streamingFailovers.length > 0) && (
                   <div className="flex justify-start">
                     <div className="flex w-full min-w-0 max-w-[96%] flex-col items-start gap-1.5 sm:max-w-[88%]">
                       {streamingDecision && !pendingApproval && (
@@ -1987,7 +2344,9 @@ export default function ChatArena({
                           </div>
                           <ol className="list-decimal space-y-1 pl-5 text-xs text-[#6B4E1C]">
                             {pendingApproval.steps.map((step, idx) => (
-                              <li key={idx}>{step}</li>
+                              <li key={idx}>
+                                {typeof step === 'string' ? step : JSON.stringify(step)}
+                              </li>
                             ))}
                           </ol>
                         </div>
@@ -2095,8 +2454,22 @@ export default function ChatArena({
               </div>
             )}
 
-            <div ref={scrollEndRef} />
+          <div ref={scrollEndRef} />
           </div>
+
+          {showScrollToBottom && (
+            <div className="pointer-events-none sticky bottom-2 flex justify-center">
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                aria-label="Scroll to latest message"
+                className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DCD7EE] bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#3A3E59] shadow-md backdrop-blur-xs transition-all hover:border-[#7B74D6] hover:bg-[#F6F4FD]"
+              >
+                <ArrowDown className="h-3.5 w-3.5 text-[#6F68C4]" />
+                <span>Jump to latest</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="border-t border-[#E9E6F4] bg-white/85 px-3 py-3 backdrop-blur-md sm:px-4">

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 
 function isSafeHttpUrl(rawUrl) {
@@ -15,12 +15,20 @@ function isSafeHttpUrl(rawUrl) {
 
 function CodeBlock({ language, code }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   async function handleCopy() {
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1600);
     } catch {
       // Clipboard API may be unavailable in restricted contexts
     }
@@ -60,6 +68,26 @@ function CodeBlock({ language, code }) {
 
 function isWordChar(ch) {
   return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+}
+
+function findClosingLinkParen(text, startIdx) {
+  let depth = 0;
+  for (let idx = startIdx; idx < text.length; idx += 1) {
+    const ch = text[idx];
+    if (ch === '\\') {
+      idx += 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth === 0) return idx;
+      depth -= 1;
+    }
+  }
+  return -1;
 }
 
 function findClosingDelimiter(text, startIdx, delimiter) {
@@ -137,7 +165,7 @@ function renderInline(text, keyPrefix = 'in', depth = 0) {
     if (ch === '[') {
       const closeBracket = findClosingDelimiter(text, i + 1, ']');
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
-        const closeParen = findClosingDelimiter(text, closeBracket + 2, ')');
+        const closeParen = findClosingLinkParen(text, closeBracket + 2);
         if (closeParen !== -1) {
           const label = text.slice(i + 1, closeBracket);
           const href = text.slice(closeBracket + 2, closeParen).trim();
@@ -277,11 +305,48 @@ const UL_ITEM_REGEX = /^(\s*)[-*+]\s+(.*)$/;
 const OL_ITEM_REGEX = /^(\s*)(\d+)[.)]\s+(.*)$/;
 const TABLE_SEP_REGEX = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
 
-function splitTableRow(line) {
-  let trimmed = line.trim();
+export function splitTableRow(line) {
+  let trimmed = String(line || '').trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-  return trimmed.split('|').map((cell) => cell.trim());
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+
+  const cells = [];
+  let current = '';
+  let inCodeTicks = 0;
+
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+
+    if (ch === '\\' && i + 1 < trimmed.length && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 1;
+      continue;
+    }
+
+    if (ch === '`') {
+      let ticks = 1;
+      while (trimmed[i + ticks] === '`') ticks += 1;
+      if (inCodeTicks === 0) {
+        inCodeTicks = ticks;
+      } else if (inCodeTicks === ticks) {
+        inCodeTicks = 0;
+      }
+      current += '`'.repeat(ticks);
+      i += ticks - 1;
+      continue;
+    }
+
+    if (ch === '|' && inCodeTicks === 0) {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  cells.push(current.trim());
+  return cells;
 }
 
 function isTableStart(lines, idx) {

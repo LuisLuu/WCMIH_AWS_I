@@ -182,7 +182,7 @@ export default function ProviderUsageBar({
 
   const reservedWidthPct = (unattributedQuota / capacity) * 100;
   const alertProvider = summary?.alertProvider || null;
-  const degradedMessage = summaryError || keysError;
+  const degradedMessage = summaryError;
 
   const tierSplit =
     summary?.tierSplit && typeof summary.tierSplit === 'object'

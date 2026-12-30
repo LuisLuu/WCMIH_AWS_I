@@ -1,16 +1,20 @@
 ﻿import { useState } from 'react';
 import {
   Box,
+  Check,
   Gauge,
   KeyRound,
   LogOut,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
+  Search,
   Settings,
   SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSessions } from '../context/SessionContext.jsx';
@@ -78,14 +82,26 @@ export default function SessionSidebar({
     loadingSessions,
     selectSession,
     createSession,
+    renameSession,
     deleteSession,
   } = useSessions();
 
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [busyAction, setBusyAction] = useState(false);
 
   const initials = (user?.email || 'U').slice(0, 2).toUpperCase();
   const dailyAllowance = formatDailyAllowance(user?.daily_token_limit);
+
+  const filteredSessions = searchQuery.trim()
+    ? sessions.filter((s) =>
+        String(s.title || '')
+          .toLowerCase()
+          .includes(searchQuery.trim().toLowerCase())
+      )
+    : sessions;
 
   async function handleNewSession() {
     if (busyAction) return;
@@ -94,6 +110,8 @@ export default function SessionSidebar({
       await createSession();
       onSelectView('chat');
       onAfterNavigate?.();
+    } catch {
+      // Error is surfaced via sessionError in SessionContext
     } finally {
       setBusyAction(false);
     }
@@ -102,8 +120,42 @@ export default function SessionSidebar({
   async function handleSelectThread(sessionId) {
     onSelectView('chat');
     setConfirmDeleteId(null);
-    await selectSession(sessionId);
+    setEditingId(null);
     onAfterNavigate?.();
+    try {
+      await selectSession(sessionId);
+    } catch {
+      // Error is surfaced via sessionError in SessionContext
+    }
+  }
+
+  function handleStartRename(session) {
+    setConfirmDeleteId(null);
+    setEditingId(session.id);
+    setEditTitle(session.title || '');
+  }
+
+  function handleCancelRename() {
+    setEditingId(null);
+    setEditTitle('');
+  }
+
+  async function handleSaveRename(sessionId) {
+    const trimmed = editTitle.trim();
+    if (!trimmed || busyAction) {
+      handleCancelRename();
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await renameSession(sessionId, trimmed);
+      setEditingId(null);
+      setEditTitle('');
+    } catch {
+      // Error is surfaced via sessionError in SessionContext
+    } finally {
+      setBusyAction(false);
+    }
   }
 
   async function handleConfirmDelete(sessionId) {
@@ -112,6 +164,8 @@ export default function SessionSidebar({
     try {
       await deleteSession(sessionId);
       setConfirmDeleteId(null);
+    } catch {
+      // Error is surfaced via sessionError in SessionContext
     } finally {
       setBusyAction(false);
     }
@@ -203,6 +257,30 @@ export default function SessionSidebar({
               <span>{sessions.length}</span>
             </div>
 
+            {sessions.length > 3 && (
+              <div className="relative mb-2 px-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#969AB2]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search chats..."
+                  aria-label="Search recent chats"
+                  className="w-full rounded-lg border border-[#E5E1F3] bg-[#FAF9FD] py-1.5 pr-7 pl-7 text-xs text-[#2B2E45] placeholder:text-[#9FA3BA] focus:border-[#7B74D6] focus:bg-white focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear chat search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[#8E92AB] hover:text-[#2B2E45]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="flex-1 space-y-1 overflow-y-auto pr-0.5">
               {loadingSessions && sessions.length === 0 && (
                 <div className="px-2 py-3 text-xs text-[#8E92AB]">Loading chats...</div>
@@ -214,9 +292,16 @@ export default function SessionSidebar({
                 </div>
               )}
 
-              {sessions.map((session) => {
+              {!loadingSessions && sessions.length > 0 && filteredSessions.length === 0 && (
+                <div className="rounded-xl border border-dashed border-[#E4E0F2] bg-[#FAF9FD] px-3 py-3 text-center text-[11px] text-[#7F849E]">
+                  No chats matching &ldquo;{searchQuery.trim()}&rdquo;.
+                </div>
+              )}
+
+              {filteredSessions.map((session) => {
                 const isActive = activeView === 'chat' && activeSessionId === session.id;
                 const isConfirming = confirmDeleteId === session.id;
+                const isEditing = editingId === session.id;
 
                 return (
                   <div
@@ -229,51 +314,107 @@ export default function SessionSidebar({
                           : 'text-[#5C607B] hover:bg-[#F7F5FC] hover:text-[#2B2E45]'
                     }`}
                   >
-                    <div className="flex items-start gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectThread(session.id)}
-                        title={session.title}
-                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7B74D6]"
+                    {isEditing ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSaveRename(session.id);
+                        }}
+                        className="flex items-center gap-1"
                       >
-                        <div className="relative mt-0.5 shrink-0">
-                          <MessageSquare
-                            className={`h-3.5 w-3.5 ${
-                              isActive ? 'text-[#5A5FA8]' : 'text-[#969AB2]'
-                            }`}
-                          />
-                          {session.has_pending_action && (
-                            <span
-                              title="Awaiting human approval"
-                              className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#E69F24] ring-2 ring-white"
-                            />
-                          )}
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-semibold leading-tight">
-                            {session.title}
-                          </div>
-                          <div className="mt-0.5 truncate text-[10px] text-[#8E92AB]">
-                            {session.has_pending_action
-                              ? 'Awaiting approval'
-                              : formatSessionTimestamp(session.updated_at)}
-                          </div>
-                        </div>
-                      </button>
-
-                      {!isConfirming && (
+                        <input
+                          type="text"
+                          value={editTitle}
+                          maxLength={120}
+                          autoFocus
+                          aria-label="Chat title"
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              handleCancelRename();
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded-md border border-[#7B74D6] bg-white px-2 py-1 text-xs font-medium text-[#2B2E45] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busyAction || !editTitle.trim()}
+                          title="Save title"
+                          aria-label="Save chat title"
+                          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md bg-[#3A3E59] text-white hover:bg-[#4B5072] disabled:opacity-50"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(session.id)}
-                          title="Delete chat"
-                          aria-label={`Delete chat "${session.title}"`}
-                          className="shrink-0 cursor-pointer rounded-lg p-1 text-[#9A9EB5] opacity-65 transition-all hover:bg-[#FFF0F1] hover:text-[#C24755] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[#7B74D6] focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100 sm:opacity-45"
+                          disabled={busyAction}
+                          onClick={handleCancelRename}
+                          title="Cancel rename"
+                          aria-label="Cancel rename"
+                          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[#DFDCEB] bg-white text-[#5C607B] hover:text-[#2B2E45]"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <X className="h-3 w-3" />
                         </button>
-                      )}
-                    </div>
+                      </form>
+                    ) : (
+                      <div className="flex items-start gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectThread(session.id)}
+                          title={session.title}
+                          className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7B74D6]"
+                        >
+                          <div className="relative mt-0.5 shrink-0">
+                            <MessageSquare
+                              className={`h-3.5 w-3.5 ${
+                                isActive ? 'text-[#5A5FA8]' : 'text-[#969AB2]'
+                              }`}
+                            />
+                            {session.has_pending_action && (
+                              <span
+                                title="Awaiting human approval"
+                                className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#E69F24] ring-2 ring-white"
+                              />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold leading-tight">
+                              {session.title}
+                            </div>
+                            <div className="mt-0.5 truncate text-[10px] text-[#8E92AB]">
+                              {session.has_pending_action
+                                ? 'Awaiting approval'
+                                : formatSessionTimestamp(session.updated_at)}
+                            </div>
+                          </div>
+                        </button>
+
+                        {!isConfirming && (
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleStartRename(session)}
+                              title="Rename chat"
+                              aria-label={`Rename chat "${session.title}"`}
+                              className="cursor-pointer rounded-lg p-1 text-[#9A9EB5] opacity-0 transition-all hover:bg-[#ECE8FA] hover:text-[#4C479E] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[#7B74D6] focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(session.id)}
+                              title="Delete chat"
+                              aria-label={`Delete chat "${session.title}"`}
+                              className="cursor-pointer rounded-lg p-1 text-[#9A9EB5] opacity-65 transition-all hover:bg-[#FFF0F1] hover:text-[#C24755] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[#7B74D6] focus-visible:outline-none group-hover:opacity-100 group-focus-within:opacity-100 sm:opacity-45"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {isConfirming && (
                       <div

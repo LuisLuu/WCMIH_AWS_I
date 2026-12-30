@@ -44,17 +44,16 @@ export default function SourcesFooter({ sources = [] }) {
   }
 
   function handleToggleFooter() {
-    setExpanded((prev) => {
-      const next = !prev;
-      if (next && items.length === 1 && items[0].excerpts.length > 0) {
-        setOpenFiles((prevOpen) =>
-          Object.hasOwn(prevOpen, items[0].filename)
-            ? prevOpen
-            : { ...prevOpen, [items[0].filename]: true }
-        );
-      }
-      return next;
-    });
+    const next = !expanded;
+    setExpanded(next);
+    if (next && items.length === 1 && items[0].excerpts.length > 0) {
+      const singleName = items[0].filename;
+      setOpenFiles((prevOpen) =>
+        Object.hasOwn(prevOpen, singleName)
+          ? prevOpen
+          : { ...prevOpen, [singleName]: true }
+      );
+    }
   }
 
   function handleToggleFile(filename) {
@@ -81,9 +80,9 @@ export default function SourcesFooter({ sources = [] }) {
           </span>
           {!expanded && (
             <div className="flex min-w-0 flex-wrap items-center gap-1">
-              {items.slice(0, 3).map((src) => (
+              {items.slice(0, 3).map((src, idx) => (
                 <span
-                  key={src.filename}
+                  key={`${src.filename}-${idx}`}
                   title={src.filename}
                   className="max-w-[160px] truncate rounded-md border border-[#E6E1F4] bg-[#F8F6FC] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#454965] sm:max-w-[200px]"
                 >
@@ -107,19 +106,20 @@ export default function SourcesFooter({ sources = [] }) {
 
       {expanded && (
         <div className="mt-2 space-y-1.5">
-          {items.map((src) => {
+          {items.map((src, srcIdx) => {
             const hasExcerpts = src.excerpts.length > 0;
-            const isFileOpen = Boolean(openFiles[src.filename]);
+            const fileKey = `${src.filename}::${srcIdx}`;
+            const isFileOpen = Boolean(openFiles[fileKey] ?? openFiles[src.filename]);
             return (
               <div
-                key={src.filename}
+                key={fileKey}
                 className="min-w-0 overflow-hidden rounded-xl border border-[#E8E4F4] bg-[#FAF9FD]"
               >
                 <button
                   type="button"
                   disabled={!hasExcerpts}
                   aria-expanded={hasExcerpts ? isFileOpen : undefined}
-                  onClick={() => hasExcerpts && handleToggleFile(src.filename)}
+                  onClick={() => hasExcerpts && handleToggleFile(fileKey)}
                   className={`flex w-full min-w-0 items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors ${
                     hasExcerpts
                       ? 'cursor-pointer hover:bg-[#F3F0FA]'
