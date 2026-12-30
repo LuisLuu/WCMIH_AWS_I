@@ -149,3 +149,21 @@ variable "cloudwatch_log_retention_days" {
   type        = number
   default     = 7
 }
+
+variable "enable_github_oidc_deploy" {
+  description = "Opt-in flag to provision the least-privilege GitHub Actions OIDC deploy role for zero-SSH SSM deployments."
+  type        = bool
+  default     = false
+}
+
+variable "github_repo" {
+  description = "GitHub repository (owner/repo) trusted to assume the GitHub Actions OIDC deploy role."
+  type        = string
+  default     = "LuisLuu/WCMIH_AWS_I"
+}
+
+variable "github_oidc_provider_arn" {
+  description = "Optional ARN of an existing GitHub Actions IAM OIDC provider in this AWS account. Leave null to create one when enable_github_oidc_deploy is true."
+  type        = string
+  default     = null
+}

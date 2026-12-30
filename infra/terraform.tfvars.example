@@ -25,3 +25,9 @@ db_skip_final_snapshot = true
 # Source repo/ref for docker-compose.release.yml fetched by EC2 user_data
 release_repo = "LuisLuu/WCMIH_AWS_I"
 release_ref  = "main"
+
+# Opt-in GitHub Actions OIDC deploy role for zero-SSH CD (.github/workflows/deploy-aws.yml)
+# enable_github_oidc_deploy = true
+# github_repo               = "LuisLuu/WCMIH_AWS_I"
+# If this AWS account already has a GitHub OIDC provider, set its ARN:
+# github_oidc_provider_arn  = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"

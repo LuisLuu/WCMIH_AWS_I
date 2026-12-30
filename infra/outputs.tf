@@ -27,3 +27,8 @@ output "cloudwatch_log_group_name" {
   description = "CloudWatch Logs group name receiving production Docker container logs."
   value       = aws_cloudwatch_log_group.app.name
 }
+
+output "github_deploy_role_arn" {
+  description = "ARN of the opt-in GitHub Actions OIDC deploy role (null when enable_github_oidc_deploy is false)."
+  value       = var.enable_github_oidc_deploy ? aws_iam_role.github_deploy[0].arn : null
+}
