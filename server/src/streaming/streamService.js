@@ -6,7 +6,8 @@ import { createWorkflowTrace } from "./workflowTrace.js";
 const specialistByNode = {
   specialist_node: "general",
   retrieval_specialist_node: "retrieval",
-  architect_specialist_node: "architect"
+  architect_specialist_node: "architect",
+  subtask_orchestrator_node: "multi_specialist"
 };
 
 export function normalizeOrchestratorDecision(source) {
@@ -232,6 +233,7 @@ export async function runGraphStream({
         abortPromise.catch(() => {});
       }
 
+      let iteratorDone = false;
       try {
         while (true) {
           signal?.throwIfAborted();
@@ -242,7 +244,10 @@ export async function runGraphStream({
           const step = abortPromise
             ? await Promise.race([nextPromise, abortPromise])
             : await nextPromise;
-          if (step.done) break;
+          if (step.done) {
+            iteratorDone = true;
+            break;
+          }
 
           signal?.throwIfAborted();
           const event = step.value;
@@ -307,6 +312,9 @@ export async function runGraphStream({
       } finally {
         if (signal && onAbort) {
           signal.removeEventListener("abort", onAbort);
+        }
+        if (!iteratorDone) {
+          closeIterator();
         }
       }
 
@@ -429,18 +437,22 @@ export async function runGraphStream({
         );
       }
 
-      signal?.throwIfAborted();
-      await send("done", {
-        status,
-        ...(status === "completed" && sources.length > 0 ? { sources } : {})
-      });
-
       const subtaskResults = Array.isArray(state?.values?.subtaskResults)
         ? state.values.subtaskResults
         : [];
 
+      signal?.throwIfAborted();
+      await send("done", {
+        status,
+        ...(status === "completed" && sources.length > 0 ? { sources } : {}),
+        ...(status === "completed" && subtaskResults.length > 0
+          ? { subtaskResults }
+          : {})
+      });
+
       return {
         status,
+        output: typeof finalOutput === "string" ? finalOutput : null,
         orchestratorDecision,
         subtaskResults,
         sources

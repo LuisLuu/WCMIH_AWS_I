@@ -40,6 +40,19 @@ export function getProviderKeyAliases(provider) {
   return PROVIDER_KEY_ALIASES[key] || [];
 }
 
+export function toCanonicalProvider(provider) {
+  const key = String(provider || "").trim().toLowerCase();
+  if (CANONICAL_PROVIDERS.includes(key)) {
+    return key;
+  }
+  for (const [canonical, aliases] of Object.entries(PROVIDER_KEY_ALIASES)) {
+    if (aliases.includes(key)) {
+      return canonical;
+    }
+  }
+  return null;
+}
+
 export function getSystemEnvApiKey(provider, env = process.env) {
   const key = String(provider || "").trim().toLowerCase();
   const envNames = PROVIDER_ENV_ALIASES[key] || [];
@@ -81,6 +94,35 @@ export async function getKeyReadiness(userId, { env = process.env } = {}) {
     return null;
   }
   return computeKeyReadiness(providers, env);
+}
+
+/**
+ * Knowledge Vault ingestion & RAG vector search require a Gemini API key
+ * (GoogleGenerativeAIEmbeddings `gemini-embedding-001`), even if Groq or
+ * OpenRouter keys are configured for chat models.
+ */
+export function computeEmbeddingKeyReadiness(userProviders, env = process.env) {
+  const providers = Array.isArray(userProviders) ? userProviders : [];
+  const geminiKeyNames = new Set(["gemini", ...PROVIDER_KEY_ALIASES.gemini]);
+  const hasUserEmbeddingKey = providers.some((p) =>
+    geminiKeyNames.has(String(p || "").trim().toLowerCase())
+  );
+  const hasSystemEmbeddingKey = Boolean(getSystemEnvApiKey("gemini", env));
+
+  return {
+    requiredProvider: "gemini",
+    hasUserEmbeddingKey,
+    hasSystemEmbeddingKey,
+    hasEmbeddingKey: hasUserEmbeddingKey || hasSystemEmbeddingKey
+  };
+}
+
+export async function getEmbeddingKeyReadiness(userId, { env = process.env } = {}) {
+  const providers = await listApiKeys(userId);
+  if (providers === null) {
+    return null;
+  }
+  return computeEmbeddingKeyReadiness(providers, env);
 }
 
 export const ALLOWED_PROVIDERS = Object.freeze(
@@ -247,6 +289,31 @@ export async function deleteApiKey(userId, provider) {
      WHERE id = $1
      RETURNING id`,
     [userId, name]
+  );
+
+  return result.rowCount > 0;
+}
+
+// Delete/revoke the canonical provider AND any stored legacy alias keys (e.g. 'google', 'gemini_api_key')
+export async function deleteProviderAndAliases(userId, provider) {
+  validateUserId(userId);
+  const normalized = normalizeProvider(provider);
+  const canonical = toCanonicalProvider(normalized) || normalized;
+  const keysToRemove = Array.from(
+    new Set([normalized, canonical, ...getProviderKeyAliases(canonical)])
+  );
+
+  const result = await pool.query(
+    `UPDATE users
+     SET kms_encrypted_keys =
+       (CASE
+         WHEN jsonb_typeof(kms_encrypted_keys) = 'object' THEN kms_encrypted_keys
+         ELSE '{}'::jsonb
+       END) - $2::text[],
+       updated_at = NOW()
+     WHERE id = $1
+     RETURNING id`,
+    [userId, keysToRemove]
   );
 
   return result.rowCount > 0;

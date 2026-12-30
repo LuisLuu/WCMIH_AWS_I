@@ -94,18 +94,36 @@ export function formatMergedSubtaskMarkdown(subtaskResults = []) {
     .join("\n\n---\n\n");
 }
 
+export function extractConversationHistory(state, { excludeCurrentPrompt = false } = {}) {
+  if (!Array.isArray(state?.messages)) return [];
+
+  const filtered = state.messages
+    .filter(
+      (msg) =>
+        msg &&
+        (msg.role === "user" || msg.role === "assistant") &&
+        typeof msg.content === "string" &&
+        msg.content.trim()
+    )
+    .slice(-MAX_HISTORY_MESSAGES);
+
+  if (excludeCurrentPrompt && filtered.length > 0) {
+    const currentPrompt = String(state?.prompt || "").trim();
+    const last = filtered[filtered.length - 1];
+    if (
+      currentPrompt &&
+      last.role === "user" &&
+      last.content.trim() === currentPrompt
+    ) {
+      return filtered.slice(0, -1);
+    }
+  }
+
+  return filtered;
+}
+
 export function buildSpecialistMessages(state, systemPrompt) {
-  const history = Array.isArray(state.messages)
-    ? state.messages
-        .filter(
-          (msg) =>
-            msg &&
-            (msg.role === "user" || msg.role === "assistant") &&
-            typeof msg.content === "string" &&
-            msg.content.trim()
-        )
-        .slice(-MAX_HISTORY_MESSAGES)
-    : [];
+  const history = extractConversationHistory(state);
 
   const formatted = [new SystemMessage(systemPrompt)];
 
@@ -159,12 +177,17 @@ async function supervisorNode(state, router = routeIntent, config = {}) {
   const signal = config?.signal;
   signal?.throwIfAborted();
 
+  const priorHistory = extractConversationHistory(state, {
+    excludeCurrentPrompt: true
+  });
+
   const result = await router(
     state.prompt,
     state.taskId,
     {
       userId: state.userId,
       signal,
+      history: priorHistory,
       selectedDocumentIds: state.selectedDocumentIds,
       selectedDocumentNames: state.selectedDocumentNames
     }
@@ -179,6 +202,8 @@ async function supervisorNode(state, router = routeIntent, config = {}) {
     subtasks: Array.isArray(result.subtasks) ? result.subtasks : [],
     subtaskResults: [],
     ragSources: [],
+    human_approval: null,
+    output: null,
     status: "routed"
   };
 }
@@ -317,12 +342,16 @@ async function retrievalSpecialistNode(state, config = {}, deps = {}) {
   const signal = config?.signal;
   signal?.throwIfAborted();
 
+  const priorHistory = extractConversationHistory(state, {
+    excludeCurrentPrompt: true
+  });
   const retrievalAgent = deps.retrievalAgent || invokeRetrievalAgent;
   const result = await retrievalAgent(state.prompt, {
     userId: state.userId,
     sessionId: state.taskId,
     targetModel: state.targetModel,
     steps: state.steps,
+    history: priorHistory,
     documentIds: state.selectedDocumentIds,
     signal
   });
@@ -346,12 +375,16 @@ async function architectSpecialistNode(state, config = {}, deps = {}) {
   const signal = config?.signal;
   signal?.throwIfAborted();
 
+  const priorHistory = extractConversationHistory(state, {
+    excludeCurrentPrompt: true
+  });
   const architectAgent = deps.architectAgent || invokeArchitectAgent;
   const result = await architectAgent(state.prompt, {
     taskId: state.taskId,
     userId: state.userId,
     targetModel: state.targetModel,
     steps: state.steps,
+    history: priorHistory,
     signal
   });
   const output = result.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${state.prompt}`;
@@ -406,6 +439,10 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
 
     let subtaskOutput;
 
+    const priorHistory = extractConversationHistory(state, {
+      excludeCurrentPrompt: true
+    });
+
     if (specialist === "retrieval") {
       if (process.env.MOCK_AGENTS === "true" && !deps.hasCustomRetrievalAgent) {
         subtaskOutput = `MOCK SUBTASK ${i + 1} [retrieval/${targetModel}]: ${task}`;
@@ -415,6 +452,7 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
           sessionId: state.taskId,
           targetModel,
           steps: effectiveSteps,
+          history: priorHistory,
           documentIds: state.selectedDocumentIds,
           signal
         });
@@ -433,6 +471,7 @@ async function subtaskOrchestratorNode(state, config = {}, deps = {}) {
           userId: state.userId,
           targetModel,
           steps: effectiveSteps,
+          history: priorHistory,
           signal
         });
         subtaskOutput = res?.answer || `ARCHITECT_ANALYSIS_COMPLETED: ${task}`;

@@ -393,7 +393,8 @@ export async function routeIntent(
     routingPreference,
     documentNames,
     selectedDocumentIds,
-    selectedDocumentNames
+    selectedDocumentNames,
+    history = []
   } = {}
 ) {
   const effectiveSignal = signal ?? getActiveAbortSignal();
@@ -434,6 +435,23 @@ export async function routeIntent(
     );
   }
 
+  const priorTurns = Array.isArray(history)
+    ? history
+        .filter(
+          (msg) =>
+            msg &&
+            (msg.role === "user" || msg.role === "assistant") &&
+            typeof msg.content === "string" &&
+            msg.content.trim()
+        )
+        .slice(-8)
+        .map((msg) =>
+          msg.role === "assistant"
+            ? new AIMessage(msg.content.slice(0, 1200))
+            : new HumanMessage(msg.content.slice(0, 1200))
+        )
+    : [];
+
   const messages = [
     new SystemMessage(
       buildSystemPrompt(
@@ -442,6 +460,7 @@ export async function routeIntent(
         effectiveSelectedDocumentNames
       )
     ),
+    ...priorTurns,
     new HumanMessage(prompt)
   ];
 

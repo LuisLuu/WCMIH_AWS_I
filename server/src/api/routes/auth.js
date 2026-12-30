@@ -1,6 +1,10 @@
 ﻿import express from 'express';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import jwt from 'jsonwebtoken';
+
+const scryptAsync = promisify(crypto.scrypt);
+export const MAX_PASSWORD_LENGTH = 256;
 import { pool } from '../../config/db.js';
 import { logger } from '../../config/logger.js';
 import verifyToken, { AUTH_COOKIE_NAME, getJwtSecret } from '../middlewares/auth.js';
@@ -160,25 +164,50 @@ function hashPassword(password) {
   return `${salt}:${derivedKey}`;
 }
 
-export function verifyPassword(password, storedHash) {
+async function hashPasswordAsync(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derivedKey = (await scryptAsync(password, salt, 64)).toString('hex');
+  return `${salt}:${derivedKey}`;
+}
+
+function parseStoredPasswordHash(storedHash) {
   if (
     !storedHash ||
     typeof storedHash !== 'string' ||
     storedHash.startsWith('oauth:') ||
     !storedHash.includes(':')
   ) {
-    return false;
+    return null;
   }
   const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [salt, keyHex] = parts;
   if (!salt || !keyHex || keyHex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(keyHex)) {
+    return null;
+  }
+  return { salt, keyBuffer: Buffer.from(keyHex, 'hex') };
+}
+
+export function verifyPassword(password, storedHash) {
+  if (typeof password !== 'string' || password.length > MAX_PASSWORD_LENGTH) {
     return false;
   }
-  const keyBuffer = Buffer.from(keyHex, 'hex');
-  const derivedBuffer = crypto.scryptSync(password, salt, 64);
-  if (keyBuffer.length !== derivedBuffer.length) return false;
-  return crypto.timingSafeEqual(keyBuffer, derivedBuffer);
+  const parsed = parseStoredPasswordHash(storedHash);
+  if (!parsed) return false;
+  const derivedBuffer = crypto.scryptSync(password, parsed.salt, 64);
+  if (parsed.keyBuffer.length !== derivedBuffer.length) return false;
+  return crypto.timingSafeEqual(parsed.keyBuffer, derivedBuffer);
+}
+
+async function verifyPasswordAsync(password, storedHash) {
+  if (typeof password !== 'string' || password.length > MAX_PASSWORD_LENGTH) {
+    return false;
+  }
+  const parsed = parseStoredPasswordHash(storedHash);
+  if (!parsed) return false;
+  const derivedBuffer = await scryptAsync(password, parsed.salt, 64);
+  if (parsed.keyBuffer.length !== derivedBuffer.length) return false;
+  return crypto.timingSafeEqual(parsed.keyBuffer, derivedBuffer);
 }
 
 function signUserToken(user) {
@@ -575,13 +604,18 @@ export function createAuthRouter({
       if (password.length < 6) {
         return res.status(400).json({ error: 'Password must be at least 6 characters' });
       }
+      if (password.length > MAX_PASSWORD_LENGTH) {
+        return res.status(400).json({
+          error: `Password must not exceed ${MAX_PASSWORD_LENGTH} characters`,
+        });
+      }
 
       const existing = await db.query('SELECT id FROM users WHERE email = $1', [email]);
       if (existing.rows.length > 0) {
         return res.status(409).json({ error: 'Email is already registered' });
       }
 
-      const passwordHash = hashPassword(password);
+      const passwordHash = await hashPasswordAsync(password);
       const result = await db.query(
         `INSERT INTO users (email, password_hash)
          VALUES ($1, $2)
@@ -592,6 +626,9 @@ export function createAuthRouter({
       const user = sanitizeUser(result.rows[0]);
       return issueAuthSession(res, user, 201, env);
     } catch (err) {
+      if (String(err?.code || '') === '23505') {
+        return res.status(409).json({ error: 'Email is already registered' });
+      }
       (req.log || logger).error({ component: 'auth/register', err }, 'User registration failed');
       if (isDbUnavailableError(err)) {
         return res.status(503).json({
@@ -612,6 +649,9 @@ export function createAuthRouter({
       if (!email || !password) {
         return res.status(400).json({ error: 'Email and password are required' });
       }
+      if (password.length > MAX_PASSWORD_LENGTH) {
+        return res.status(401).json({ error: 'Invalid email or password' });
+      }
 
       const result = await db.query(
         `SELECT id, email, password_hash, daily_token_limit, created_at
@@ -621,7 +661,7 @@ export function createAuthRouter({
       );
 
       const row = result.rows[0];
-      if (!row || !verifyPassword(password, row.password_hash)) {
+      if (!row || !(await verifyPasswordAsync(password, row.password_hash))) {
         return res.status(401).json({ error: 'Invalid email or password' });
       }
 
@@ -703,8 +743,19 @@ export function createAuthRouter({
         return res.status(400).json({ error: 'Unsupported demo account' });
       }
 
+      const existingDemo = await db.query(
+        `SELECT id, email, daily_token_limit, created_at
+         FROM users
+         WHERE email = $1`,
+        [requestedEmail]
+      );
+      if (existingDemo.rows.length > 0) {
+        const user = sanitizeUser(existingDemo.rows[0]);
+        return issueAuthSession(res, user, 200, env);
+      }
+
       // Generate a random non-guessable password hash instead of a hardcoded credential
-      const randomDemoHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+      const randomDemoHash = await hashPasswordAsync(crypto.randomBytes(32).toString('hex'));
       const result = await db.query(
         `INSERT INTO users (id, email, password_hash, daily_token_limit)
          VALUES ($1, $2, $3, $4)

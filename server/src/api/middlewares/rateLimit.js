@@ -26,7 +26,9 @@
 
     const now = Date.now();
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
-    const key = `${req.baseUrl}${req.path}:${clientIp}`;
+    const routePattern =
+      typeof req.route?.path === 'string' ? req.route.path : req.path;
+    const key = `${req.baseUrl}${routePattern}:${clientIp}`;
 
     let entry = hits.get(key);
     if (!entry || entry.resetAt <= now) {

@@ -9,6 +9,7 @@ import {
 } from "../services/keyRingService.js";
 import { MissingApiKeyError } from "../services/userFacingErrors.js";
 import { logModelUsage } from "../services/telemetryService.js";
+import { logger } from "./logger.js";
 import { executeWithProviderFailover } from "../services/modelExecutionGuard.js";
 import { createRateLimitFetch } from "../services/providerLimitsService.js";
 import { emitTraceSpan } from "../streaming/traceSpanBus.js";
@@ -507,7 +508,11 @@ export async function recordProviderUsage({
 
   const usage = extractProviderUsage(response);
   if (!usage) {
-    throw new Error(`PROVIDER_USAGE_UNAVAILABLE:${provider}`);
+    logger.warn(
+      { component: "models/usage", provider, modelName, agentId },
+      "Provider omitted token usage metadata; skipping telemetry log without failing response"
+    );
+    return null;
   }
 
   const responseModel = response?.response_metadata?.model_name ??

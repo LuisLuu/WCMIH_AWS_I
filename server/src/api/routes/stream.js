@@ -4,6 +4,7 @@
   resolveProviderModelName,
   withPreferredProvider
 } from "../../config/models.js";
+import { isBillablePremiumSpan } from "./actions.js";
 import {
   reconcileQuota,
   releaseQuota,
@@ -123,6 +124,8 @@ async function resolveSelectedUserDocuments(userId, rawDocumentIds, { db = pool 
 }
 // Active streams exist only in this Node process.
 const activeStreams = new Map();
+// Synchronous reservation set preventing TOCTOU concurrent stream setup on the same sessionId.
+const pendingSessionLocks = new Set();
 
 async function ensureSessionForStream({ userId, requestedSessionId, prompt }) {
   const autoTitle = prompt.trim().slice(0, 80);
@@ -340,26 +343,37 @@ export function createStreamRouter({
       });
     }
 
-    const alreadyActive = Array.from(activeStreams.values()).some(
-      (stream) => stream.sessionId === requestedSessionId
-    );
+    const alreadyActive =
+      pendingSessionLocks.has(requestedSessionId) ||
+      Array.from(activeStreams.values()).some(
+        (stream) => stream.sessionId === requestedSessionId
+      );
     if (alreadyActive) {
       return res.status(409).json({
         error: "SESSION_STREAM_ALREADY_ACTIVE"
       });
     }
+    pendingSessionLocks.add(requestedSessionId);
   }
+
+  let pendingLockHeld = requestedSessionId !== null;
+  const releasePendingSessionLock = () => {
+    if (pendingLockHeld && requestedSessionId !== null) {
+      pendingSessionLocks.delete(requestedSessionId);
+      pendingLockHeld = false;
+    }
+  };
 
   let selectedDocs = { ids: [], names: [], documents: [] };
   try {
     selectedDocs = await resolveSelectedUserDocuments(userId, req.body?.documentIds);
   } catch (err) {
+    releasePendingSessionLock();
     return res.status(err.status || 400).json({
       error: err.code || "INVALID_DOCUMENT_IDS",
       message: err.message
     });
   }
-  
   const useMock = process.env.WCM39_MOCK_GRAPH === "true";
 
   // WCM-69: Tier-aware quota gating.
@@ -367,10 +381,11 @@ export function createStreamRouter({
   // premium / monitored paths reserve quota up front and reconcile/release after execution.
   let quotaReservation = { allowed: true, exempt: true, reservedTokens: 0 };
   let quotaModelName = null;
+  let quotaTier = "free";
   let quotaSettled = false;
 
   if (!useMock) {
-    const quotaTier = normalizeModelTier(req.body?.tier);
+    quotaTier = normalizeModelTier(req.body?.tier);
     const quotaProvider =
       process.env.MOCK_AGENTS === "true" && quotaTier === "premium"
         ? "mock"
@@ -393,6 +408,7 @@ export function createStreamRouter({
         estimatedTokens
       });
     } catch (err) {
+      releasePendingSessionLock();
       (req.log || logger).error({ component: "stream/quota", err }, "Stream quota reservation failed");
       return res.status(500).json({
         error: "QUOTA_CHECK_FAILED",
@@ -401,6 +417,7 @@ export function createStreamRouter({
     }
 
     if (!quotaReservation.allowed) {
+      releasePendingSessionLock();
       const status =
         quotaReservation.reason === "DAILY_QUOTA_EXCEEDED" ? 429 : 403;
       return res.status(status).json({
@@ -430,6 +447,7 @@ export function createStreamRouter({
         : {}
     });
   } catch (err) {
+    releasePendingSessionLock();
     if (quotaReservation.reservedTokens > 0 && quotaModelName && !quotaSettled) {
       quotaSettled = true;
       await releaseQuota({
@@ -457,6 +475,7 @@ export function createStreamRouter({
     sessionId,
     controller
   });
+  releasePendingSessionLock();
 
   res.status(200);
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -493,31 +512,32 @@ export function createStreamRouter({
     }
   }, 15000);
 
-  let assistantBuffer = "";
+  let committedAssistantBuffer = "";
+  let currentAttemptBuffer = "";
   let assistantAgent = "specialist";
   let lastOrchestratorDecision = null;
   let capturedSources = [];
   let actualTokensUsed = 0;
-  let sawUsageSpan = false;
+  let sawBillableSpan = false;
   const capturedSpans = [];
   const capturedFailovers = [];
   const streamStartedAt = performance.now();
 
-  const settleStreamQuota = async ({ failedOrCancelled = false, awaitingApproval = false } = {}) => {
+  const settleStreamQuota = async () => {
     if (quotaSettled || quotaReservation.reservedTokens <= 0 || !quotaModelName) {
       return;
     }
     quotaSettled = true;
 
     try {
-      if (sawUsageSpan) {
+      if (sawBillableSpan) {
         await reconcileQuota({
           userId,
           modelName: quotaModelName,
           reservedTokens: quotaReservation.reservedTokens,
           actualTokens: actualTokensUsed
         });
-      } else if (failedOrCancelled || awaitingApproval) {
+      } else {
         await releaseQuota({
           userId,
           modelName: quotaModelName,
@@ -544,11 +564,17 @@ export function createStreamRouter({
       } else if (event === "sources" && Array.isArray(data?.sources)) {
         capturedSources = data.sources;
       } else if (event === "token" && typeof data?.content === "string") {
-        assistantBuffer += data.content;
+        currentAttemptBuffer += data.content;
         if (data.agent) assistantAgent = data.agent;
+      } else if (event === "model_span") {
+        if (currentAttemptBuffer) {
+          committedAssistantBuffer += currentAttemptBuffer;
+          currentAttemptBuffer = "";
+        }
       } else if (event === "failover") {
-        assistantBuffer = "";
-        assistantAgent = "specialist";
+        // Only discard partial tokens from the currently retrying model attempt,
+        // preserving already-completed subtask output in committedAssistantBuffer.
+        currentAttemptBuffer = "";
         if (data && typeof data === "object") {
           capturedFailovers.push({
             fromProvider: data.fromProvider || data.failedProvider || data.provider || null,
@@ -589,9 +615,13 @@ export function createStreamRouter({
 
           return withTraceSpanHandler(
             (span) => {
-              if (Number.isSafeInteger(span?.totalTokens) && span.totalTokens >= 0) {
+              if (
+                Number.isSafeInteger(span?.totalTokens) &&
+                span.totalTokens >= 0 &&
+                isBillablePremiumSpan(span, { effectiveTier: quotaTier })
+              ) {
                 actualTokensUsed += span.totalTokens;
-                sawUsageSpan = true;
+                sawBillableSpan = true;
               }
               if (span && typeof span === "object") {
                 capturedSpans.push(span);
@@ -635,16 +665,21 @@ export function createStreamRouter({
           );
         })();
 
-    await settleStreamQuota({
-      failedOrCancelled: result.status === "cancelled",
-      awaitingApproval: result.status === "awaiting_approval"
-    });
+    await settleStreamQuota();
 
-    if (result.status === "completed" && !controller.signal.aborted && assistantBuffer.trim()) {
+    const finalSubtaskResults = Array.isArray(result.subtaskResults)
+      ? result.subtaskResults
+      : [];
+    const streamedBuffer = committedAssistantBuffer + currentAttemptBuffer;
+    const persistedAssistantText =
+      finalSubtaskResults.length > 0 &&
+      typeof result.output === "string" &&
+      result.output.trim()
+        ? result.output
+        : streamedBuffer;
+
+    if (result.status === "completed" && !controller.signal.aborted && persistedAssistantText.trim()) {
       const finalDecision = result.orchestratorDecision ?? lastOrchestratorDecision ?? null;
-      const finalSubtaskResults = Array.isArray(result.subtaskResults)
-        ? result.subtaskResults
-        : [];
       const finalSources =
         Array.isArray(result.sources) && result.sources.length > 0
           ? result.sources
@@ -667,7 +702,7 @@ export function createStreamRouter({
       await saveSessionMessage({
         sessionId,
         role: "assistant",
-        content: assistantBuffer,
+        content: persistedAssistantText,
         agent: assistantAgent,
         metadata: assistantMetadata
       }).catch((err) =>
@@ -687,7 +722,7 @@ export function createStreamRouter({
       });
     }
   } catch (error) {
-    await settleStreamQuota({ failedOrCancelled: true });
+    await settleStreamQuota();
 
     if (isAbortError(error, controller.signal)) {
       if (!res.destroyed && !res.writableEnded) {
@@ -713,7 +748,8 @@ export function createStreamRouter({
       sendSSE(res, "error", formatStreamError(error));
     }
   } finally {
-    await settleStreamQuota({ failedOrCancelled: true });
+    releasePendingSessionLock();
+    await settleStreamQuota();
     clearInterval(heartbeat);
     res.removeListener("close", onClose);
     res.removeListener("error", onSocketError);

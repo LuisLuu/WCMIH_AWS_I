@@ -1,9 +1,4 @@
-﻿import pg from 'pg';
-import { Pool } from 'pg';
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/37_38_WCM',
-});
+﻿import { pool } from '../../config/db.js';
 
 export async function generateMockEmbedding(queryInput) {
   let queryText = "";
@@ -28,7 +23,11 @@ export async function generateMockEmbedding(queryInput) {
 
 export function extractFileNameReference(queryText) {
   if (typeof queryText !== 'string') return null;
-  return queryText.match(/\b[\p{L}\p{N}_-]+\.(?:txt|md|pdf)\b/iu)?.[0] ?? null;
+  return (
+    queryText.match(
+      /(?:^|[\s"'`(])([\p{L}\p{N}_][\p{L}\p{N}._-]*\.(?:txt|md|pdf))(?=$|[\s"'`),.!?:;])/iu
+    )?.[1] ?? null
+  );
 }
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,7 +90,8 @@ export async function searchKnowledgeVault(queryEmbedding, options = {}) {
     options
   );
 
-  const client = await pool.connect();
+  const db = options.db || pool;
+  const client = await db.connect();
   try {
     const result = await client.query(sql, params);
     return result.rows;
