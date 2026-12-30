@@ -31,3 +31,9 @@ release_ref  = "main"
 # github_repo               = "LuisLuu/WCMIH_AWS_I"
 # If this AWS account already has a GitHub OIDC provider, set its ARN:
 # github_oidc_provider_arn  = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+
+# Opt-in Production Public-Launch Toggles (all default to false / "" so the $0 demo workflow stays unchanged)
+# enable_elastic_ip = true
+# custom_domain     = "app.projectv.ai" # bare hostname only (no https:// or trailing slash)
+# production_mode   = true              # enables RDS 7-day automated backups, deletion protection, and final snapshot
+# ec2_instance_type = "t3.small"        # optional instance sizing override (defaults to "t3.micro")

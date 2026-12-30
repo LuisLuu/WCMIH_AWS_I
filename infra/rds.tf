@@ -21,10 +21,10 @@ resource "aws_db_instance" "postgres" {
   db_subnet_group_name       = aws_db_subnet_group.rds.name
   vpc_security_group_ids     = [aws_security_group.rds.id]
   publicly_accessible        = false
-  backup_retention_period    = var.db_backup_retention_period
-  skip_final_snapshot        = var.db_skip_final_snapshot
-  final_snapshot_identifier  = var.db_skip_final_snapshot ? null : "${var.db_identifier}-final-snapshot"
-  deletion_protection        = false
+  backup_retention_period    = var.production_mode ? 7 : 0
+  deletion_protection        = var.production_mode
+  skip_final_snapshot        = !var.production_mode
+  final_snapshot_identifier  = var.production_mode ? "${var.db_identifier}-final-snapshot" : null
   auto_minor_version_upgrade = true
   apply_immediately          = true
 
