@@ -5,7 +5,7 @@ services:
       options:
         awslogs-region: ${AWS_REGION:-ap-southeast-1}
         awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/project-v/prod}
-        awslogs-stream-prefix: migrate
+        awslogs-stream: migrate
 
   api:
     logging:
@@ -13,7 +13,7 @@ services:
       options:
         awslogs-region: ${AWS_REGION:-ap-southeast-1}
         awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/project-v/prod}
-        awslogs-stream-prefix: api
+        awslogs-stream: api
 
   web:
     logging:
@@ -21,4 +21,4 @@ services:
       options:
         awslogs-region: ${AWS_REGION:-ap-southeast-1}
         awslogs-group: ${CLOUDWATCH_LOG_GROUP:-/project-v/prod}
-        awslogs-stream-prefix: web
+        awslogs-stream: web
