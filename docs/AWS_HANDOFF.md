@@ -27,6 +27,9 @@ Both `S3Client({ region })` in `server/src/services/s3.js` and `KMSClient({ regi
 |---|---|---|
 | **Amazon S3** | `s3:PutObject`<br>`s3:DeleteObject` | `arn:aws:s3:::<S3_BUCKET>/*` |
 | **AWS KMS** | `kms:GenerateDataKey`<br>`kms:Decrypt` | `arn:aws:kms:<AWS_REGION>:<ACCOUNT_ID>:key/<AWS_KMS_KEY_ID>` |
+| **AWS SSM (Session Manager & Run Command)** | Managed policy `AmazonSSMManagedInstanceCore` | Attached to `ProjectV-EC2-Role` |
+| **AWS SSM Parameter Store** | `ssm:GetParametersByPath`<br>`ssm:GetParameter` | `arn:aws:ssm:<AWS_REGION>:*:parameter/project-v/prod/*` |
+| **Amazon CloudWatch Logs** | `logs:CreateLogStream`<br>`logs:PutLogEvents`<br>`logs:DescribeLogStreams` | `arn:aws:logs:<AWS_REGION>:<ACCOUNT_ID>:log-group:/project-v/prod` and `...:/project-v/prod:*` |
 
 *(Note: If S3 bucket default encryption uses a customer-managed KMS key, grant `kms:GenerateDataKey` and `kms:Decrypt` on that bucket key as well, or use SSE-S3.)*
 
@@ -61,27 +64,56 @@ These 5 must-fix items will break or misbehave on AWS and are scoped for WCM-92:
 
 ---
 
-## 5. Terraform Infrastructure-as-Code (`infra/`)
+## 5. Zero-SSH Terraform & CD Workflow (`infra/`)
 
-The 5-service AWS production stack (`ap-southeast-1`: Security Groups, Private S3, Keyless `ProjectV-EC2-Role` + Instance Profile, Private RDS PostgreSQL, and Ubuntu 24.04 EC2 bootstrapped with Docker + `docker-compose.release.yml`) is codified in [`infra/`](../infra/).
+The AWS production stack (`ap-southeast-1`: Security Groups with SSH port 22 closed by default, Private S3, Keyless `ProjectV-EC2-Role` + Instance Profile with SSM & CloudWatch Logs, CloudWatch Log Group `/project-v/prod` with 7-day retention, Private RDS PostgreSQL, opt-in GitHub Actions OIDC deploy role, and Ubuntu 24.04 EC2) is codified in [`infra/`](../infra/).
+
+### Step 1 — Seed Production Secrets Once (`seed-ssm.ps1`)
+
+Create a gitignored `infra/.env.ssm` (or run interactively without a file) and push required secrets (`DB_PASSWORD`, `JWT_SECRET`, `LOCAL_KMS_KEY`, plus optional OAuth/AI keys) as `SecureString` parameters under `/project-v/prod/` in `ap-southeast-1`:
+
+```powershell
+.\infra\scripts\seed-ssm.ps1
+# Or with an explicit local file (gitignored via infra/.gitignore):
+.\infra\scripts\seed-ssm.ps1 -EnvFile .\infra\.env.ssm -Region ap-southeast-1 -Prefix /project-v/prod
+```
+
+*(SSM Parameter Store Standard tier costs `$0/month` and persists across `terraform destroy` / `terraform apply` cycles.)*
+
+### Step 2 — Provision Infrastructure (`terraform apply`)
 
 ```bash
 cd infra
-cp terraform.tfvars.example terraform.tfvars   # set ssh_allowed_cidr, s3_bucket_name, db_password (or export TF_VAR_db_password)
+cp terraform.tfvars.example terraform.tfvars   # set s3_bucket_name, db_password (matching SSM DB_PASSWORD, or export TF_VAR_db_password)
+# Optional: set enable_github_oidc_deploy = true to provision ProjectV-GitHubActions-Deploy-Role
 
 terraform init
 terraform plan
 terraform apply
 ```
 
-After `terraform apply`, SSH into the printed `ec2_public_ip`, copy `/opt/project-v/.env.prod.example` to `/opt/project-v/.env.prod`, fill in the RDS endpoint / S3 bucket / secrets, and start the stack:
+On first boot, EC2 `user_data` installs Docker, Docker Compose plugin, AWS CLI v2, and `jq`, writes `/opt/project-v/sync-and-up.sh`, pulls secrets from `/project-v/prod/`, merges Terraform-injected values (`APP_DOMAIN`, `APP_URL`, `CLIENT_URL`, `OAUTH_CALLBACK_BASE_URL`, `S3_BUCKET`, `AWS_REGION`, `CLOUDWATCH_LOG_GROUP`, `STORAGE_MODE=s3`, `DATABASE_SSL=true`, `DATABASE_SSL_CA`, and `DATABASE_URL`) into `/opt/project-v/.env.prod` (`chmod 600`), fetches `docker-compose.release.yml` + `docker-compose.aws.yml`, and brings the stack up automatically — with zero SSH access required.
 
-```bash
-cd /opt/project-v
-docker compose -f docker-compose.release.yml --env-file .env.prod up -d
-```
+*(If SSM was not seeded before `terraform apply`, `sync-and-up.sh` exits cleanly without crashing cloud-init; seed SSM and run `/opt/project-v/sync-and-up.sh` via SSM Session Manager or Run Command.)*
 
-To tear down all Terraform-managed resources cleanly (set `s3_force_destroy = true` and `db_skip_final_snapshot = true` in `terraform.tfvars` if you want non-empty bucket deletion without a retained final snapshot):
+### Step 3 — Verify CloudWatch Logs & HTTPS
+
+1. Open **CloudWatch → Log groups → `/project-v/prod`** (`ap-southeast-1`) and verify log streams with prefixes `migrate`, `api`, and `web`.
+2. Verify automatic Caddy HTTPS using the `app_url` Terraform output (`https://<ec2-ip-dashed>.sslip.io/api/health`).
+3. If interactive host inspection is ever needed without opening port 22, use **EC2 → Connect → Session Manager** (or `aws ssm start-session --target <instance-id>`).
+
+### Step 4 — Deploy Updates via GitHub Actions (`.github/workflows/deploy-aws.yml`)
+
+1. Enable `enable_github_oidc_deploy = true` in `infra/terraform.tfvars` and run `terraform apply` to obtain the `github_deploy_role_arn` output.
+2. In GitHub **Settings → Secrets and variables → Actions**:
+   - Add **Secret** `AWS_DEPLOY_ROLE_ARN` = `<github_deploy_role_arn>`.
+   - Add **Variable** `AWS_DEPLOY_ENABLED` = `true` (and optionally `AWS_REGION` = `ap-southeast-1`).
+3. Updates deploy automatically via SSM Run Command (`/opt/project-v/sync-and-up.sh <image_tag>`) after **Release Container Images to GHCR** succeeds, or on demand via **Actions → Deploy to AWS (Zero-SSH SSM) → Run workflow** with any `image_tag` (default `latest`).
+
+### Step 5 — `$0` Teardown (`terraform destroy`)
+
+1. Set GitHub Actions repository variable `AWS_DEPLOY_ENABLED` to `false` (or delete it) so future `v*` tag releases stay green while AWS is torn down.
+2. Set `s3_force_destroy = true` and `db_skip_final_snapshot = true` in `infra/terraform.tfvars` if you want a clean teardown with zero retained bucket/snapshot fees, then destroy:
 
 ```bash
 cd infra

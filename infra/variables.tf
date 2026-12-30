@@ -11,12 +11,24 @@ variable "project_name" {
 }
 
 variable "ssh_allowed_cidr" {
-  description = "CIDR block allowed to SSH (port 22) into the EC2 instance (e.g. your public IP as x.x.x.x/32). Never 0.0.0.0/0."
+  description = "Optional CIDR block allowed to SSH (port 22) into the EC2 instance (e.g. x.x.x.x/32). Leave empty (default) to keep SSH closed and use AWS SSM Session Manager instead. Never 0.0.0.0/0."
   type        = string
+  default     = ""
 
   validation {
-    condition     = can(cidrhost(var.ssh_allowed_cidr, 0)) && trimspace(var.ssh_allowed_cidr) != "0.0.0.0/0"
-    error_message = "ssh_allowed_cidr must be a valid CIDR block and must not be 0.0.0.0/0."
+    condition     = trimspace(var.ssh_allowed_cidr) == "" || (can(cidrhost(var.ssh_allowed_cidr, 0)) && trimspace(var.ssh_allowed_cidr) != "0.0.0.0/0")
+    error_message = "ssh_allowed_cidr must be empty (SSH closed) or a valid CIDR block other than 0.0.0.0/0."
+  }
+}
+
+variable "ssm_parameter_prefix" {
+  description = "AWS SSM Parameter Store path prefix (without leading/trailing slashes) for production secrets."
+  type        = string
+  default     = "project-v/prod"
+
+  validation {
+    condition     = length(trimspace(var.ssm_parameter_prefix)) > 0 && !startswith(var.ssm_parameter_prefix, "/") && !endswith(var.ssm_parameter_prefix, "/")
+    error_message = "ssm_parameter_prefix must be non-empty and must not start or end with '/'."
   }
 }
 
@@ -124,4 +136,34 @@ variable "release_ref" {
   description = "Git branch or release tag used by EC2 user_data when fetching docker-compose.release.yml."
   type        = string
   default     = "main"
+}
+
+variable "cloudwatch_log_group_name" {
+  description = "CloudWatch Logs group name for production Docker container logs."
+  type        = string
+  default     = "/project-v/prod"
+}
+
+variable "cloudwatch_log_retention_days" {
+  description = "Retention period in days for the production CloudWatch log group (default 7 to stay inside AWS Free Tier)."
+  type        = number
+  default     = 7
+}
+
+variable "enable_github_oidc_deploy" {
+  description = "Opt-in flag to provision the least-privilege GitHub Actions OIDC deploy role for zero-SSH SSM deployments."
+  type        = bool
+  default     = false
+}
+
+variable "github_repo" {
+  description = "GitHub repository (owner/repo) trusted to assume the GitHub Actions OIDC deploy role."
+  type        = string
+  default     = "LuisLuu/WCMIH_AWS_I"
+}
+
+variable "github_oidc_provider_arn" {
+  description = "Optional ARN of an existing GitHub Actions IAM OIDC provider in this AWS account. Leave null to create one when enable_github_oidc_deploy is true."
+  type        = string
+  default     = null
 }
