@@ -1,21 +1,14 @@
 ﻿import { useEffect, useState } from 'react';
-import { RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useAuth } from './context/AuthContext.jsx';
 import { SessionProvider } from './context/SessionContext.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import ChatArena from './pages/ChatArena.jsx';
+import KnowledgeVaultPanel from './components/KnowledgeVaultPanel.jsx';
 import WorkspaceShell from './layouts/WorkspaceShell.jsx';
 import { apiRequest } from './services/api.js';
 
 function AuthenticatedWorkspace({ health }) {
   const [activeView, setActiveView] = useState('chat');
-
-  // Knowledge Vault state
-  const [documents, setDocuments] = useState([]);
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [vaultMsg, setVaultMsg] = useState('');
-  const [vaultError, setVaultError] = useState('');
-  const [vaultBusy, setVaultBusy] = useState(false);
 
   // Quota (WCM-30) state
   const [quotaPrompt, setQuotaPrompt] = useState('Check quota guard execution');
@@ -29,65 +22,10 @@ function AuthenticatedWorkspace({ health }) {
   const [keyValue, setKeyValue] = useState("");
   const [keyMsg, setKeyMsg] = useState("");
   const [keyError, setKeyError] = useState("");
-  const [keyProvider, setKeyProvider] = useState('openai');
-  const [keyValue, setKeyValue] = useState('');
-  const [keyMsg, setKeyMsg] = useState('');
-  const [keyError, setKeyError] = useState('');
 
   useEffect(() => {
-    if (activeView === 'vault') loadDocuments();
     if (activeView === 'keys') loadKeys();
   }, [activeView]);
-
-  async function loadDocuments() {
-    setVaultError('');
-    try {
-      const data = await apiRequest('/api/vault/documents');
-      setDocuments(data.documents || []);
-    } catch (err) {
-      setVaultError(err.message);
-    }
-  }
-
-  async function handleUpload(e) {
-    e.preventDefault();
-    if (!selectedFile) return;
-    setVaultBusy(true);
-    setVaultError('');
-    setVaultMsg('');
-    try {
-      const formData = new FormData();
-      formData.append('file', selectedFile);
-      const data = await apiRequest('/api/vault/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      setVaultMsg(
-        `Ingested ${data.document?.fileName} (${data.document?.totalChunks} chunks)`
-      );
-      setSelectedFile(null);
-      await loadDocuments();
-    } catch (err) {
-      setVaultError(err.message);
-    } finally {
-      setVaultBusy(false);
-    }
-  }
-
-  async function handleDeleteDoc(docId) {
-    setVaultError('');
-    setVaultMsg('');
-    try {
-      const data = await apiRequest(
-        `/api/vault/documents/${encodeURIComponent(docId)}`,
-        { method: 'DELETE' }
-      );
-      setVaultMsg(`Deleted (${data.deletedChunks} chunks removed)`);
-      await loadDocuments();
-    } catch (err) {
-      setVaultError(err.message);
-    }
-  }
 
   async function handleQuotaTest() {
     if (!quotaPrompt.trim()) return;
@@ -161,93 +99,7 @@ function AuthenticatedWorkspace({ health }) {
     >
       {activeView === 'chat' && <ChatArena />}
 
-      {activeView === 'vault' && (
-        <div className="h-full overflow-y-auto p-6">
-          <div className="mx-auto max-w-3xl rounded-3xl border border-[#E9E6F4] bg-white/90 p-6 shadow-xs">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-bold text-[#2B2E45]">
-                  Knowledge Vault (pgvector)
-                </h2>
-                <p className="mt-1 text-xs text-[#767A96]">
-                  Upload .pdf, .txt, or .md files with strict MIME and magic-byte validation.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={loadDocuments}
-                className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[#E5E2F2] bg-[#FAF9FD] px-3 py-1.5 text-xs font-medium text-[#555975] hover:border-[#C5BFEA]"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Refresh
-              </button>
-            </div>
-
-            <form
-              onSubmit={handleUpload}
-              className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-[#DCD7F0] bg-[#FAF9FD] p-4"
-            >
-              <input
-                type="file"
-                accept=".pdf,.txt,.md"
-                onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-                className="flex-1 text-xs text-[#5C607B] file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-[#ECE8FA] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#4B46A3]"
-              />
-              <button
-                type="submit"
-                disabled={!selectedFile || vaultBusy}
-                className="flex cursor-pointer items-center gap-1.5 rounded-full bg-[#3A3E59] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4B5072] disabled:opacity-45"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {vaultBusy ? 'Ingesting...' : 'Upload & Ingest'}
-              </button>
-            </form>
-
-            {vaultMsg && (
-              <div className="mt-4 rounded-xl border border-[#CFECE2] bg-[#EFFAF6] px-3.5 py-2.5 text-xs font-medium text-[#2A6F5B]">
-                {vaultMsg}
-              </div>
-            )}
-            {vaultError && (
-              <div className="mt-4 rounded-xl border border-[#F5C6CB] bg-[#FFF5F5] px-3.5 py-2.5 text-xs font-medium text-[#B84752]">
-                {vaultError}
-              </div>
-            )}
-
-            <div className="mt-5 space-y-2">
-              {documents.length === 0 ? (
-                <p className="py-6 text-center text-xs text-[#8C90AA]">
-                  No documents ingested yet.
-                </p>
-              ) : (
-                documents.map((doc) => (
-                  <div
-                    key={doc.id || doc.file_name}
-                    className="flex items-center justify-between rounded-2xl border border-[#EFEBF7] bg-[#FCFBFE] px-4 py-3"
-                  >
-                    <div>
-                      <div className="text-sm font-semibold text-[#2B2E45]">
-                        {doc.file_name}
-                      </div>
-                      <div className="text-xs text-[#7D829C]">
-                        {doc.chunk_count} chunks · {doc.source_type}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteDoc(doc.id || doc.file_name)}
-                      className="flex cursor-pointer items-center gap-1 rounded-full border border-[#F2B8BF] bg-[#FFF0F1] px-3 py-1 text-xs font-semibold text-[#B84752] hover:bg-[#FDE0E3]"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Delete
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {activeView === 'vault' && <KnowledgeVaultPanel />}
 
       {activeView === 'quota' && (
         <div className="h-full overflow-y-auto p-6">
@@ -304,13 +156,16 @@ function AuthenticatedWorkspace({ health }) {
               onSubmit={handleSaveKey}
               className="mt-5 flex flex-wrap gap-2.5"
             >
-              <input
-                type="text"
+              <select
                 value={keyProvider}
                 onChange={(e) => setKeyProvider(e.target.value)}
-                placeholder="Provider (openai, anthropic, gemini)"
+                aria-label="API key provider"
                 className="w-48 rounded-xl border border-[#DFDCEB] bg-[#FAF9FD] px-3.5 py-2 text-sm text-[#2B2E45] focus:border-[#7B74D6] focus:outline-none"
-              />
+              >
+                <option value="gemini">Gemini</option>
+                <option value="groq">Groq</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
               <input
                 type="password"
                 value={keyValue}
@@ -384,32 +239,6 @@ export default function App() {
       .catch(() => setHealth('Offline (Cannot reach API)'));
   }, []);
 
-                <form
-                  onSubmit={handleSaveKey}
-                  style={{ display: "flex", gap: 10, margin: "14px 0", flexWrap: "wrap" }}
-                >
-                  <select
-                    value={keyProvider}
-                    onChange={(e) => setKeyProvider(e.target.value)}
-                    aria-label="API key provider"
-                    style={{ ...ui.input, width: 220 }}
-                  >
-                    <option value="gemini">Gemini</option>
-                    <option value="groq">Groq</option>
-                    <option value="openrouter">OpenRouter</option>
-                  </select>
-                  <input
-                    type="password"
-                    value={keyValue}
-                    onChange={(e) => setKeyValue(e.target.value)}
-                    placeholder="API Key"
-                    autoComplete="off"
-                    style={{ ...ui.input, flex: 1, minWidth: 220 }}
-                  />
-                  <button type="submit" style={ui.primaryBtn}>
-                    Save Key
-                  </button>
-                </form>
   if (!authChecked) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#F6F4FB] text-sm text-[#6B708C]">
